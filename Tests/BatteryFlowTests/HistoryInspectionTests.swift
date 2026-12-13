@@ -33,13 +33,11 @@ struct HistoryInspectionTests {
         var invalid = historyPoint()
         invalid.systemPowerWatts = 100
         invalid.chargePercent = 101
-        invalid.temperatureCelsius = .infinity
         let summary = HistorySummary(points: [first, second, invalid])
         #expect(summary.count == 3)
         #expect(summary.mac.average == 15)
         #expect(summary.mac.peak == 30)
         #expect(summary.charge.average == 80)
-        #expect(abs(try #require(summary.temperature.average) - 30.05) < 0.001)
         #expect(HistorySummary(points: []).mac.average == nil)
     }
 
@@ -48,9 +46,10 @@ struct HistoryInspectionTests {
         partial.quality = .partial
         partial.batteryPowerWatts = nil
         partial.batterySource = .unavailable
-        partial.temperatureCelsius = nil
+        #expect(partial.temperatureCelsius == nil)
         partial.externalConnected = nil
-        let current = historyPoint()
+        var current = historyPoint()
+        current.temperatureCelsius = 30.5 // Legacy record
         let data = HistoryCSV.encode([current, partial])
         let csv = try #require(String(data: data, encoding: .utf8))
         let lines = csv.components(separatedBy: "\r\n")
@@ -72,6 +71,7 @@ struct HistoryInspectionTests {
         #expect(row[10] == "partial")
         #expect(row[13] == "unavailable")
         #expect(lines[2].contains(current.id.uuidString))
+        #expect(lines[2].components(separatedBy: ",")[4] == "30.5")
         #expect(HistoryCSV.encode([]).split(separator: 0x0A).count == 1)
     }
 

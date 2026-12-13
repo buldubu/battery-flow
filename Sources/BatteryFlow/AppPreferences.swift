@@ -6,18 +6,8 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     var id: Self { self }
     var colorScheme: ColorScheme? { self == .system ? nil : (self == .light ? .light : .dark) }
 }
-enum TemperatureUnit: String, CaseIterable, Identifiable {
-    case celsius = "Celsius", fahrenheit = "Fahrenheit"
-    var id: Self { self }
-    var symbol: String { self == .celsius ? "°C" : "°F" }
-    func convert(_ celsius: Double) -> Double { self == .celsius ? celsius : celsius * 9 / 5 + 32 }
-    func format(_ celsius: Double?) -> String {
-        guard let celsius else { return "—" }
-        return String(format: "%.1f %@", convert(celsius), symbol)
-    }
-}
 enum HistoryMetric: String, CaseIterable, Identifiable {
-    case power = "Power", charge = "Charge", temperature = "Temp"
+    case power = "Power", charge = "Charge"
     var id: Self { self }
 }
 enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
@@ -33,7 +23,7 @@ final class AppPreferences: ObservableObject {
     private let defaults: UserDefaults
     @Published var appearance: AppAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appearance") } }
     @Published var showPercentage: Bool { didSet { defaults.set(showPercentage, forKey: "showPercentage") } }
-    @Published var temperatureUnit: TemperatureUnit { didSet { defaults.set(temperatureUnit.rawValue, forKey: "temperatureUnit") } }
+    var awakeMode: AwakeMode { didSet { defaults.set(awakeMode.rawValue, forKey: "awakeMode") } }
     @Published var animationsEnabled: Bool { didSet { defaults.set(animationsEnabled, forKey: "animationsEnabled") } }
     @Published var recordingEnabled: Bool { didSet { defaults.set(recordingEnabled, forKey: "recordingEnabled") } }
     @Published private(set) var retentionDays: Int
@@ -53,7 +43,7 @@ final class AppPreferences: ObservableObject {
         self.defaults = defaults
         appearance = AppAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         showPercentage = defaults.bool(forKey: "showPercentage")
-        temperatureUnit = TemperatureUnit(rawValue: defaults.string(forKey: "temperatureUnit") ?? "") ?? .celsius
+        awakeMode = AwakeMode(savedValue: defaults.string(forKey: "awakeMode"))
         animationsEnabled = defaults.object(forKey: "animationsEnabled") as? Bool ?? true
         recordingEnabled = defaults.object(forKey: "recordingEnabled") as? Bool ?? true
         let days = defaults.integer(forKey: "retentionDays")

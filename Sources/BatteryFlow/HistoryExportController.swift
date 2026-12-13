@@ -13,7 +13,7 @@ final class HistoryExportController: ObservableObject {
         let panel = NSSavePanel()
         self.panel = panel
         panel.title = "Export History"
-        panel.message = "Export all recorded observations in the selected \(range.rawValue) range. Times use UTC; temperature uses Celsius."
+        panel.message = "Export all recorded observations in the selected \(range.rawValue) range. Times use UTC."
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "BatteryFlow-\(range.rawValue)-\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))).csv"
         panel.canCreateDirectories = true

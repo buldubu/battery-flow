@@ -25,8 +25,8 @@ actor ReviewTelemetryReader: TelemetryReading {
         if scenario == .stale {
             throw HealthReadError.failed("The power source could not be read. This deliberately long review message checks that the last successful reading, recovery controls and footer remain readable when telemetry is temporarily unavailable.")
         }
-        var raw = RawPowerTelemetry(chargePercent: 80, rawCurrentCapacity: 2400, rawMaxCapacity: 3000,
-            rawTemperature: 3032, cycleCount: 1227, externalConnected: true, isCharging: false, isFullyCharged: false,
+        var raw = RawPowerTelemetry(chargePercent: 80, capacity: BatteryCapacity(current: 2400, full: 3000),
+            nominalMillivolts: 11390, cycleCount: 1227, externalConnected: true, isCharging: false, isFullyCharged: false,
             adapterRatingWatts: 75, directAdapterPowerMilliwatts: 10000, directBatteryPowerMilliwatts: 0,
             directSystemLoadMilliwatts: 10000, healthCondition: "Check Battery", healthEstimate: "Poor")
         switch scenario {
@@ -35,7 +35,7 @@ actor ReviewTelemetryReader: TelemetryReading {
             raw.directAdapterPowerMilliwatts = 30000
             raw.directBatteryPowerMilliwatts = 10000
             raw.directSystemLoadMilliwatts = 20000
-        case .charged: raw.isFullyCharged = true; raw.chargePercent = 100
+        case .charged: raw.isFullyCharged = true; raw.chargePercent = 100; raw.capacity = BatteryCapacity(current: 3000, full: 3000)
         case .supplementing:
             raw.directAdapterPowerMilliwatts = 15000
             raw.directBatteryPowerMilliwatts = -10000
@@ -106,6 +106,8 @@ final class AppModel: ObservableObject {
     let monitor: PowerMonitor
     let history: HistoryStore
     let loginController: LaunchAtLoginController
+    // No permission checks or privileged changes in the review app.
+    let lidPermissions = LidPermissions(uid: 0)
     lazy var settings = SettingsWindowController(model: self)
     private let reader = ReviewTelemetryReader()
     private let healthReader = ReviewHealthReader()

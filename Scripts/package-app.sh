@@ -21,6 +21,7 @@ for NOTICE in LICENSE THIRD_PARTY_NOTICES.md; do
 done
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Contents/Info.plist"
-codesign --force --deep --sign - "$APP"
+codesign --force --options runtime --sign "${BATTERYFLOW_SIGN_IDENTITY:--}" "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "$APP"

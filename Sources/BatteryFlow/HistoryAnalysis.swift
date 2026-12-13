@@ -45,13 +45,11 @@ struct HistorySummary {
     let count: Int
     let mac: MetricStatistics
     let charge: MetricStatistics
-    let temperature: MetricStatistics
 
     init(points: [HistoryPoint]) {
         count = points.count
         mac = MetricStatistics(points.filter(\.powerIsConsistent).compactMap(\.systemPowerWatts))
         charge = MetricStatistics(points.compactMap { $0.chargePercent.flatMap { (0...100).contains($0) ? Double($0) : nil } })
-        temperature = MetricStatistics(points.compactMap { $0.temperatureCelsius.flatMap { PowerMath.valid($0, in: -20...100) } })
     }
 }
 

@@ -29,7 +29,6 @@ struct PreferencesHealthTests {
         defer { pref.cleanup() }
         #expect(pref.value.appearance == .system)
         #expect(!pref.value.showPercentage)
-        #expect(pref.value.temperatureUnit == .celsius)
         #expect(pref.value.animationsEnabled)
         #expect(pref.value.recordingEnabled)
         #expect(pref.value.retentionDays == 30)
@@ -37,30 +36,30 @@ struct PreferencesHealthTests {
         #expect(pref.value.historyRange == .day)
         pref.value.appearance = .dark
         pref.value.showPercentage = true
-        pref.value.temperatureUnit = .fahrenheit
         pref.value.animationsEnabled = false
         pref.value.recordingEnabled = false
-        pref.value.historyMetric = .temperature
+        pref.value.historyMetric = .charge
         pref.value.historyRange = .week
         pref.value.setRetentionDays(7)
         let restored = AppPreferences(defaults: pref.defaults)
         #expect(restored.appearance == .dark)
         #expect(restored.showPercentage)
-        #expect(restored.temperatureUnit == .fahrenheit)
         #expect(!restored.animationsEnabled)
         #expect(!restored.recordingEnabled)
         #expect(restored.retentionDays == 7)
         #expect(restored.historyRange == .week)
-        #expect(restored.historyMetric == .temperature)
+        #expect(restored.historyMetric == .charge)
     }
 
     @Test @MainActor func invalidPreferencesAndRangeClamping() {
         let pref = TestPreferences()
         defer { pref.cleanup() }
         pref.defaults.set("invalid", forKey: "appearance")
+        pref.defaults.set("Temp", forKey: "historyMetric")
         pref.defaults.set(-1, forKey: "retentionDays")
         let restored = AppPreferences(defaults: pref.defaults)
         #expect(restored.appearance == .system)
+        #expect(restored.historyMetric == .power)
         #expect(restored.retentionDays == 30)
         restored.historyRange = .month
         restored.setRetentionDays(1)
@@ -68,13 +67,6 @@ struct PreferencesHealthTests {
         #expect(restored.availableRanges == [.hour, .day])
         restored.setRetentionDays(400)
         #expect(restored.retentionDays == 1)
-    }
-
-    @Test func temperatureConversionAndMissingValues() {
-        #expect(TemperatureUnit.fahrenheit.convert(0) == 32)
-        #expect(TemperatureUnit.fahrenheit.convert(100) == 212)
-        #expect(TemperatureUnit.celsius.format(nil) == "—")
-        #expect(TemperatureUnit.fahrenheit.format(0) == "32.0 °F")
     }
 
     @Test @MainActor func loginInitializationNeverRegistersOrRestoresDesiredState() {

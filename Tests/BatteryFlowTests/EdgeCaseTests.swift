@@ -109,8 +109,7 @@ struct EdgeCaseTests {
         #expect(raw.directBatteryPowerMilliwatts == nil)
         #expect(raw.directSystemLoadMilliwatts == nil)
         var extreme = telemetry()
-        extreme.rawCurrentCapacity = .max
-        extreme.rawMaxCapacity = .max
+        extreme.capacity = BatteryCapacity(current: .max, full: .max)
         #expect(PowerMath.snapshot(from: extreme).hardwarePercent == nil)
     }
 

@@ -2,22 +2,46 @@
 
 A macOS menu-bar app for seeing how power moves between your adapter, battery, and Mac.
 
-Battery Flow displays live power, charge, temperature, battery health, and local history. It reads battery information; charging limits and energy settings remain under macOS control.
+Battery Flow displays live power, charge, remaining energy, battery health, and local history. A separate cup in the menu bar controls sleep. Charging limits remain under macOS control.
 
 ## Features
 
 - Live power flow with charging, fully charged, paused, battery-only, and adapter-plus-battery states.
 - Battery condition, maximum capacity, cycles, and the dates of health readings reported by macOS.
-- Interactive power, charge, and temperature history with 1-, 7-, or 30-day retention, recorded averages/peaks, and CSV export.
-- Native Settings for appearance, menu-bar percentage, temperature units, animation, history, and launch at login.
+- **Remaining** shows estimated energy in watt-hours (Wh) alongside the capacity at full charge. On battery power, the time estimate assumes the current load stays constant.
+- Interactive power and charge history with 1-, 7-, or 30-day retention, recorded averages/peaks, and CSV export.
+- Native Settings for appearance, menu-bar percentage, animation, history, and launch at login.
 - Validated readings, visible stale-data warnings, and recovery for partially damaged history files.
 - Local operation without accounts, analytics, or network telemetry.
+
+The **Battery** reading in watts (W) shows the rate of energy transfer. For example, 17.9 Wh remaining at a steady draw of 13.5 W gives about 1 hour and 20 minutes. The estimate changes with workload and disappears when connected to power or waiting for fresh readings. Energy uses the battery gauge’s reported capacities, which can differ from the percentage macOS displays. Hover over the percentage to see the gauge reading.
 
 A neutral plug appears for up to three seconds after connecting power while charging status settles. It switches immediately when macOS reports charging or a full battery.
 
 During a telemetry transition, last-known wattages remain visible for at most 45 seconds after their last coherent reading. A waiting label distinguishes cached values from live readings. After expiry, wattages are hidden until consistent telemetry returns; charge and charging status continue updating independently.
 
 The lightning bolt inside the battery icon means **Charging**. During **Sailing**, only the sailboat is shown (plus the percentage when enabled): an adapter is connected and charging is paused. The battery icon reflects the current charge level, including a proportional fill behind the lightning bolt while charging.
+
+## Keep Awake
+
+Click the cup to start or stop a temporary `caffeinate` session. A filled cup means Battery Flow has an active session. Click the battery to open the usual power panel. macOS positions the two icons independently.
+
+Right-click or Control-click the cup for sleep options.
+
+- **Keep Mac Awake** starts or stops the temporary session. Ordinary launches start with it off. The installer resumes an active session when updating the app.
+- **Keep Display On** also prevents display sleep during a session. This preference is on by default. Changes apply immediately. Uncheck it to let the display turn off normally.
+- **Keep Awake with Lid Closed** toggles the system-wide sleep override on battery and AC power. A checkmark means sleep is disabled, including while the lid is open and after quitting. Select it again to allow sleep. This undocumented setting can vary by Mac and macOS release. Turn it off before putting the Mac in a bag.
+- **Apps Preventing Sleep** lists other processes requesting wakefulness when you open the menu. A detached session with no identifiable app appears as **Other Session**.
+
+Stopping a session or quitting releases only Battery Flow's own wake request. Other apps and the system-wide setting can keep your Mac awake even with an empty cup.
+
+### Sleep permissions
+
+Only **Keep Awake with Lid Closed** needs administrator access. By default, macOS asks for approval each time you change it. Canceling leaves the setting unchanged. Battery Flow never stores a password or installs a background service.
+
+**Passwordless Lid Control** is optional and off by default. In **Settings → General → Keep Awake**, turn it on and approve the change once. This grants **any process running under your account** permission to enable or disable system sleep. The permission covers only `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`. It persists across app updates and deletion.
+
+To revoke the permission, turn the switch off before uninstalling. Revoking it leaves your current sleep setting unchanged. If you also want to restore normal sleep, uncheck **Keep Awake with Lid Closed** first. Existing rules created outside Battery Flow are honored and left untouched.
 
 ## Requirements
 
@@ -47,7 +71,7 @@ The packaged application is created at `build/BatteryFlow.app`. To install and l
 make install
 ```
 
-Installation replaces `/Applications/BatteryFlow.app` after preserving the previous application, history, and preferences in a local rollback directory. It does not register or re-enable launch at login. Local builds use ad-hoc signing; Developer ID signing and notarization are a separate distribution step.
+Installation saves the previous application, history, and preferences in a local rollback directory before replacing `/Applications/BatteryFlow.app`. After a successful update and launch, the installer keeps the latest backup and moves older installer backups to the Trash. A failed update leaves earlier backups in place. Installation does not register or re-enable launch at login. Local builds use ad-hoc signing; Developer ID signing and notarization are a separate distribution step.
 
 ## Settings
 
@@ -55,11 +79,11 @@ Open the menu-bar panel and choose **Settings…**, or press **Command-comma** w
 
 | Tab | Available settings |
 |---|---|
-| General | Launch at login, System/Light/Dark appearance, menu-bar percentage, Celsius/Fahrenheit, flow animation, version/build |
+| General | Launch at login, System/Light/Dark appearance, menu-bar percentage, optional passwordless lid control, flow animation, version/build |
 | History | Recording, retention, sample counts, retrying failed saves, clearing history |
 | Battery | Health and freshness, Refresh Health, Open Battery Settings |
 
-Defaults are System appearance, icon only, Celsius, animation enabled, recording enabled, 30-day retention, and Power/24H history. Existing macOS login registration is preserved; new installations do not enable it automatically.
+Defaults are System appearance, icon only, animation enabled, recording enabled, 30-day retention, and Power/24H history. Existing macOS login registration is preserved; new installations do not enable it automatically.
 
 Pausing history recording keeps existing data within the retention period. Clearing history and shortening retention enough to delete records require confirmation. Charge limits, Optimized Battery Charging, and Low Power Mode are managed in **macOS Battery Settings**, where available.
 
@@ -69,7 +93,7 @@ Expand **History** to inspect readings by hovering or dragging across the chart.
 
 The power chart uses positive values for power being supplied and negative values for consumption. Adapter input is above zero; Mac consumption is below zero. Battery charging appears below zero and discharge above zero, with explicit Charging, Discharging, or Idle inspection labels. This separates adapter input from Mac consumption when their wattages match.
 
-**Export CSV…** saves all original observations in the selected time range, across all metrics, including pending unsaved observations. It captures a snapshot when clicked, and the save dialog remains available if the menu-bar popover closes. CSV timestamps use ISO 8601 UTC, temperatures use Celsius, and numeric fields use decimal points. Missing or rejected measurements are blank; quality and provenance columns remain available. Exported files may reveal usage patterns.
+**Export CSV…** saves all original observations in the selected time range, across all metrics, including pending unsaved observations. It captures a snapshot when clicked, and the save dialog remains available if the menu-bar popover closes. CSV timestamps use ISO 8601 UTC and numeric fields use decimal points. The temperature column preserves older readings in Celsius and stays blank for new observations. Missing or rejected measurements are blank; quality and provenance columns remain available. Exported files may reveal usage patterns.
 
 CSV retains the recorded measurement convention: adapter input and Mac consumption are positive magnitudes; battery power is positive while charging and negative while discharging. The chart's sign conversion does not change stored or exported readings.
 

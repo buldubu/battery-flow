@@ -1,0 +1,175 @@
+import Foundation
+import Testing
+@testable import BatteryFlow
+
+@MainActor
+struct KeepAwakeTests {
+    @Test func modesAndPreferences() {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        #expect(pref.value.awakeMode == .display)
+        #expect(AwakeMode.allCases.map(\.rawValue) == ["-i", "-di"])
+        for mode in AwakeMode.allCases {
+            #expect(mode.arguments == [mode.rawValue, "-w", String(ProcessInfo.processInfo.processIdentifier)])
+            pref.value.awakeMode = mode
+            #expect(AppPreferences(defaults: pref.defaults).awakeMode == mode)
+        }
+        pref.defaults.set("-ims", forKey: "awakeMode")
+        #expect(AppPreferences(defaults: pref.defaults).awakeMode == .idle)
+        pref.defaults.set("-dims", forKey: "awakeMode")
+        #expect(AppPreferences(defaults: pref.defaults).awakeMode == .display)
+        pref.defaults.set("-u", forKey: "awakeMode")
+        #expect(AppPreferences(defaults: pref.defaults).awakeMode == .display)
+    }
+
+    @Test func switchingModesAndStoppingOnlyOwnedProcesses() async throws {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        var children: [Process] = []
+        let session = AwakeSession(preferences: pref.value) { mode in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: mode == .idle && !children.isEmpty ? "/nonexistent" : "/bin/sleep")
+            process.arguments = ["10"]
+            children.append(process)
+            return process
+        }
+        defer { session.stop() }
+        try session.select(.idle)
+        #expect(!session.isActive && children.isEmpty)
+        try session.toggle()
+        try session.select(.idle)
+        #expect(children.count == 1)
+        #expect(session.isActive && session.pid == children.first?.processIdentifier)
+        try session.select(.display)
+        let previous = try #require(children.first)
+        previous.waitUntilExit()
+        await Task.yield()
+        #expect(children.count == 2)
+        #expect(session.isActive && session.pid == children.last?.processIdentifier)
+        #expect(throws: (any Error).self) { try session.select(.idle) }
+        #expect(session.mode == .display)
+        #expect(session.isActive && session.pid == children[1].processIdentifier)
+        try session.toggle()
+        children[1].waitUntilExit()
+        #expect(!session.isActive && session.pid == nil)
+        #expect(!AwakeSession(preferences: pref.value).isActive)
+    }
+
+    @Test func unexpectedExitClearsSession() async throws {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let session = AwakeSession(preferences: pref.value) { _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+            return process
+        }
+        var notified = false
+        session.onUnexpectedExit = { notified = true }
+        try session.toggle()
+        for _ in 0..<100 where !notified { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(notified && session.pid == nil)
+    }
+}
+
+struct SystemSleepTests {
+    @Test func readsOnlyTheSystemOverride() async {
+        for (output, expected) in [
+            ("System-wide power settings:\n SleepDisabled\t\t1\nCurrently in use:\n sleep 0", true),
+            ("  SleepDisabled 0\n sleep 1 (sleep prevented by caffeinate)", false),
+            ("Currently in use:\n sleep 0", false),
+            ("Currently in use:\n SleepDisabled 10", nil),
+            ("", nil)
+        ] as [(String, Bool?)] {
+            let service = SystemSleep(run: { path, arguments, _ in
+                #expect(path == "/usr/bin/pmset" && arguments == ["-g"])
+                return Data(output.utf8)
+            })
+            #expect(await service.disabled() == expected)
+        }
+    }
+
+    @Test func groupsRequestsByOwnerAndIgnoresUnrelatedActivity() {
+        func assertion(_ name: String, _ type: String, _ level: Int = 255) -> [String: Any] {
+            ["Process Name": name, "AssertType": type, "AssertLevel": level]
+        }
+        let data: [Int32: [[String: Any]]] = [
+            40: [assertion("powerd", "PreventUserIdleSystemSleep")],
+            41: [assertion("caffeinate", "PreventUserIdleDisplaySleep"),
+                 assertion("caffeinate", "PreventUserIdleSystemSleep")],
+            42: [assertion("Video Player", "NoIdleSleepAssertion")],
+            43: [assertion("Backup", "PreventDiskIdle")],
+            44: [assertion("Inactive", "PreventUserIdleSystemSleep", 0)],
+            45: [assertion("Other", "NoDisplaySleepAssertion")],
+            46: [assertion("WindowServer", "UserIsActive")],
+            47: [assertion("Download", "PreventSystemSleep")]
+        ]
+        let requests = SleepRequest.requests(in: data, excluding: nil).sorted { $0.pid < $1.pid }
+        #expect(requests == [
+            SleepRequest(pid: 41, processName: "caffeinate", scope: .both),
+            SleepRequest(pid: 42, processName: "Video Player", scope: .mac),
+            SleepRequest(pid: 45, processName: "Other", scope: .display),
+            SleepRequest(pid: 47, processName: "Download", scope: .adapter)
+        ])
+        #expect(!SleepRequest.requests(in: data, excluding: 41).contains { $0.pid == 41 })
+    }
+
+    @Test(arguments: [true, false])
+    func noninteractiveSleepChangeAndReadback(disabled: Bool) async throws {
+        let value = disabled ? "1" : "0"
+        let commands = CommandRecorder()
+        let service = SystemSleep { path, args, _ in
+            await commands.record([path] + args)
+            return path == "/usr/bin/pmset" ? Data("SleepDisabled \(value)".utf8) : Data()
+        }
+        try await service.setDisabled(disabled)
+        #expect(await commands.rows == [
+            ["/usr/bin/sudo", "-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", value],
+            ["/usr/bin/pmset", "-g"]
+        ])
+    }
+
+    @Test(arguments: [true, false])
+    func missingRuleAsksOnceForOnlyTheRequestedChange(disabled: Bool) async throws {
+        let commands = CommandRecorder()
+        let value = disabled ? "1" : "0"
+        let service = SystemSleep { path, args, _ in
+            await commands.record([path] + args)
+            switch path {
+            case "/usr/bin/sudo": throw CocoaError(.fileWriteNoPermission)
+            case "/usr/bin/osascript":
+                #expect(args[2] == "/usr/bin/pmset -a disablesleep \(value)")
+                #expect(args[1].contains("with administrator privileges"))
+                return Data("ok\n".utf8)
+            default: return Data("SleepDisabled \(value)".utf8)
+            }
+        }
+        try await service.setDisabled(disabled)
+        #expect(await commands.rows.map { $0[0] } == ["/usr/bin/sudo", "/usr/bin/osascript", "/usr/bin/pmset"])
+    }
+
+    @Test func cancelledApprovalDoesNotRetry() async {
+        let commands = CommandRecorder()
+        let service = SystemSleep { path, args, _ in
+            await commands.record([path] + args)
+            if path == "/usr/bin/sudo" { throw CocoaError(.fileWriteNoPermission) }
+            return Data("cancelled\n".utf8)
+        }
+        await #expect(throws: CancellationError.self) { try await service.setDisabled(true) }
+        #expect(await commands.rows.count == 2)
+    }
+
+    @Test func failedApprovalIsReported() async {
+        let service = SystemSleep { _, _, _ in throw CocoaError(.fileWriteNoPermission) }
+        await #expect(throws: LidPermissions.Failure.authorization) { try await service.setDisabled(false) }
+    }
+
+    @Test func rejectsUnconfirmedSleepChange() async {
+        let unchanged = SystemSleep { _, _, _ in Data("SleepDisabled 0".utf8) }
+        await #expect(throws: SystemSleep.ChangeError.notVerified) { try await unchanged.setDisabled(true) }
+    }
+}
+
+private actor CommandRecorder {
+    private(set) var rows: [[String]] = []
+    func record(_ command: [String]) { rows.append(command) }
+}

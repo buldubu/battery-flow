@@ -6,7 +6,11 @@ Battery Flow is a SwiftPM executable with SwiftUI views and AppKit window integr
 
 `BatteryTelemetryReader` reads AppleSmartBattery properties through IOKit and power-source state through the macOS power-source API. `PowerMath` validates individual values and power balance, retaining legitimate zeros and rejecting invalid ranges and sentinels.
 
-Each power reading has reported, calculated, or unavailable provenance. Adapter rating is separate from actual input. Direct telemetry takes priority; voltage/current calculations and balanced-power derivations require sufficient valid measurements. A disagreement greater than 1 W suppresses misleading power values while retaining valid charge, temperature, and health information.
+Each power reading has reported, calculated, or unavailable provenance. Adapter rating is separate from actual input. Direct telemetry takes priority; voltage/current calculations and balanced-power derivations require sufficient valid measurements. A disagreement greater than 1 W suppresses misleading power values while retaining valid charge, energy, and health information.
+
+Remaining and full energy are live estimates. The reader accepts a matched pair of remaining and full charge values (mAh) from the root or nested BatteryData dictionary. It multiplies each by nominal pack voltage (mV) and divides by 1,000,000 for Wh. When nominal voltage is missing, the M1 MacBook Air with a 4,382 mAh design capacity uses 11.39 V based on [Apple’s 49.9 Wh rating](https://support.apple.com/en-us/111883). Other packs fall back to live voltage, so both estimates may vary with charge. Missing or implausible inputs leave energy unavailable.
+
+The runtime estimate divides remaining Wh by the magnitude of the displayed battery discharge in watts. It requires fresh battery-only power above the idle threshold. Energy estimates stay out of the history file. The old temperature field is retained for reading and exporting legacy observations.
 
 `PowerMonitor` coordinates one cancellable polling schedule, coalesces source notifications, and prevents overlapping reads. Intervals are 1 second visible and 30 seconds hidden, or 2/60 seconds in Low Power Mode. Opening the panel, waking, and changing power source trigger a refresh.
 
@@ -47,3 +51,11 @@ Chart inspection snaps to plotted samples and reports the original observation c
 `AppTypography` defines shared text roles. `PowerFlowLines` uses Core Animation for moving dashes; SwiftUI updates the layout and values with readings. Hidden views, disabled animation, Reduce Motion, Low Power Mode, and stale readings pause motion.
 
 The reader, clock, preferences, health service, and history file access can be injected. Tests and the UI review tool use isolated stores rather than changing an installed application's data.
+
+## Sleep controls
+
+The cup runs an app-owned `caffeinate` process with a PID lifetime tied to Battery Flow. The separate lid control reads `SleepDisabled` from `pmset -g`, writes the requested boolean and verifies it by reading the setting again. It affects the whole system. The menu also reads other processes' active assertions through IOKit.
+
+The lid action tries `/usr/bin/sudo -n -k /usr/bin/pmset -a disablesleep` with the value `1` or `0`. This ignores cached credentials. If the command fails, macOS requests administrator approval for that change alone. Canceling ends the request. The temporary cup action never requires privileges.
+
+**Passwordless Lid Control** installs a dedicated root-owned 0440 sudoers file at `/private/etc/sudoers.d/batteryflow-lid-<uid>` after explicit confirmation and administrator approval. The account is identified by numeric UID. Remove this rule before deleting or reassigning the account. The installer validates the candidate and full configuration with `visudo`, checks the resulting command list and rolls back failed validation. Removal checks the full contents, including the ownership comment, and refuses symlinks and modified files. The settings UI recognizes explicit external grants for both commands and leaves those grants under external management. The app never edits the main sudoers file.

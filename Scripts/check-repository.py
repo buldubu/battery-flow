@@ -120,7 +120,7 @@ def main(argv=None):
     generated = re.compile(
         r"(?:^|/)(?:build|\.build|\.swiftpm|DerivedData|rollback-[^/]+|__pycache__)(?:/|$)"
         r"|\.(?:app|dSYM)(?:/|$)|\.(?:jsonl|log|sample\.txt|zip|tar\.gz|dmg|ips|pyc|p12|pfx|pem|key|mobileprovision|provisionprofile)$"
-        r"|(?:^|/)(?:\.env(?:\.[^/]*)?|\.DS_Store|preferences[^/]*\.plist)$",
+        r"|(?:^|/)(?:\.env(?:\.[^/]*)?|\.DS_Store|preferences[^/]*\.plist|BatteryFlow-[^/]*\.csv)$",
         re.IGNORECASE,
     )
     private_path = re.compile(r"/(?:Users|home)/[^/\r\n\"']+/")
