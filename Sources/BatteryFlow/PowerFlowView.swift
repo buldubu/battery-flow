@@ -72,7 +72,7 @@ struct PowerFlowView: View {
             }
             .padding(16)
         }
-        .frame(width: 520, height: min(historyExpanded ? 785 : 580, availableHeight))
+        .frame(width: 520, height: min(historyExpanded ? 810 : 580, availableHeight))
         .font(AppTypography.body)
         .preferredColorScheme(preferences.appearance.colorScheme)
         .onAppear { panelVisible = true; monitor.setPanelVisible(true) }
@@ -87,6 +87,9 @@ struct PowerFlowView: View {
                 Spacer()
                 Text(monitor.snapshot.chargeText).font(AppTypography.reading)
                     .foregroundStyle(monitor.snapshot.isStale ? .secondary : .primary)
+                    .help(monitor.snapshot.hardwarePercent.map {
+                        String(format: "Battery gauge: %.1f%%. macOS may adjust the displayed charge.", $0)
+                    } ?? "Charge reported by macOS")
             }
             Text(monitor.snapshot.isStale ? "Showing the last known charge. Live power readings are unavailable."
                  : monitor.snapshot.displayDetail)
@@ -94,11 +97,30 @@ struct PowerFlowView: View {
         }
     }
     private var metrics: some View {
-        HStack(spacing: 10) {
-            MetricBox(label: "Mac", value: ReadingFormat.watts(monitor.snapshot.systemPowerWatts), systemImage: "laptopcomputer")
-            MetricBox(label: "Battery", value: ReadingFormat.watts(monitor.snapshot.batteryPowerWatts, signed: true), systemImage: monitor.snapshot.batteryIcon)
-            MetricBox(label: "Temperature", value: preferences.temperatureUnit.format(monitor.snapshot.isStale ? nil : monitor.snapshot.temperatureCelsius),
-                      systemImage: "thermometer.medium")
+        let snapshot = monitor.snapshot
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                MetricBox(label: "Mac", value: ReadingFormat.watts(snapshot.systemPowerWatts), systemImage: "laptopcomputer")
+                MetricBox(label: "Battery", value: ReadingFormat.watts(snapshot.batteryPowerWatts, signed: true),
+                          systemImage: snapshot.batteryIcon)
+                MetricBox(label: "Remaining", value: ReadingFormat.wattHours(snapshot.energy?.remainingWh),
+                          systemImage: "bolt.circle")
+                    .help("Estimated energy left in the battery, measured in watt-hours.")
+            }
+            if let energy = snapshot.energy {
+                HStack {
+                    Label("\(ReadingFormat.wattHours(energy.fullWh)) at full charge", systemImage: "battery.100percent")
+                        .help(energy.usesLiveVoltage
+                            ? "Estimated with live battery voltage. Both energy values can vary as voltage changes."
+                            : "Estimated from the current full charge capacity and nominal battery voltage.")
+                    Spacer()
+                    if let minutes = snapshot.minutesRemaining {
+                        Label("\(ReadingFormat.duration(minutes: minutes)) left at this rate", systemImage: "clock")
+                    }
+                }
+                .font(AppTypography.secondary).monospacedDigit().foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            }
         }
     }
     private var healthRow: some View {
@@ -117,9 +139,6 @@ struct PowerFlowView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                if let hardware = monitor.snapshot.hardwarePercent {
-                    Text("Raw charge \(hardware, specifier: "%.1f")%")
-                }
                 Spacer(minLength: 12)
                 if let timestamp = monitor.snapshot.isAwaitingPowerData
                     ? monitor.snapshot.powerUpdatedAt : (monitor.snapshot.powerUpdatedAt ?? monitor.snapshot.timestamp) {

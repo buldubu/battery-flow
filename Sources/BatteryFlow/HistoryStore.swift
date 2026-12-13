@@ -10,6 +10,7 @@ struct HistoryPoint: Codable, Identifiable, Equatable, Sendable {
     var batteryPowerWatts: Double?
     var systemPowerWatts: Double?
     var chargePercent: Int?
+    // Preserve readings from older versions when rewriting history or exporting CSV.
     var temperatureCelsius: Double?
     var externalConnected: Bool?
     var state: PowerState
@@ -26,7 +27,6 @@ struct HistoryPoint: Codable, Identifiable, Equatable, Sendable {
         batteryPowerWatts = snapshot.batteryPowerWatts
         systemPowerWatts = snapshot.systemPowerWatts
         chargePercent = snapshot.chargePercent
-        temperatureCelsius = snapshot.temperatureCelsius
         externalConnected = snapshot.externalConnected
         state = snapshot.state
         quality = snapshot.quality
@@ -251,7 +251,6 @@ struct ChartSample: Identifiable, Equatable {
     let battery: Double?
     let system: Double?
     let charge: Double?
-    let temperature: Double?
 }
 
 enum HistoryAggregation {
@@ -275,8 +274,7 @@ enum HistoryAggregation {
                 adapter: mean(validPower.compactMap(\.adapterPowerWatts)),
                 battery: mean(validPower.compactMap(\.batteryPowerWatts)),
                 system: mean(validPower.compactMap(\.systemPowerWatts)),
-                charge: mean(bucket.compactMap { $0.chargePercent.flatMap { (0...100).contains($0) ? Double($0) : nil } }),
-                temperature: mean(bucket.compactMap { $0.temperatureCelsius.flatMap { PowerMath.valid($0, in: -20...100) } })))
+                charge: mean(bucket.compactMap { $0.chargePercent.flatMap { (0...100).contains($0) ? Double($0) : nil } })))
             bucket = []
         }
         for point in filtered {

@@ -7,6 +7,8 @@ final class AppModel: ObservableObject {
     let monitor: PowerMonitor
     let history: HistoryStore
     let loginController: LaunchAtLoginController
+    let awakeMenu: AwakeMenu
+    let lidPermissions = LidPermissions()
     lazy var settings = SettingsWindowController(model: self)
 
     init() {
@@ -14,6 +16,7 @@ final class AppModel: ObservableObject {
         history = HistoryStore(preferences: preferences)
         monitor = PowerMonitor(history: history, preferences: preferences)
         loginController = LaunchAtLoginController()
+        awakeMenu = AwakeMenu(preferences: preferences)
         AppDelegate.model = self
         monitor.start()
     }
@@ -47,5 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.model?.settings.show()
         return true
     }
-    func applicationWillTerminate(_ notification: Notification) { Self.model?.monitor.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        Self.model?.awakeMenu.stop()
+        Self.model?.monitor.stop()
+    }
 }

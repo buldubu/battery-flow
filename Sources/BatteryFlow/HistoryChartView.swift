@@ -103,7 +103,6 @@ struct HistoryChartView: View {
         switch preferences.historyMetric {
         case .power: sample.adapter != nil || sample.system != nil || sample.battery != nil
         case .charge: sample.charge != nil
-        case .temperature: sample.temperature != nil
         }
     }
 
@@ -173,7 +172,6 @@ struct HistoryChartView: View {
                         Text("Battery \(flow.batteryLabel)").foregroundStyle(.orange)
                     }
                 case .charge: Text("Charge \(decimal(selected.charge))%")
-                case .temperature: Text("Temperature \(preferences.temperatureUnit.format(selected.temperature))")
                 }
             } else {
                 Text("Readings follow recorded times; gaps have no observations.").foregroundStyle(.secondary)
@@ -193,13 +191,11 @@ struct HistoryChartView: View {
         switch preferences.historyMetric {
         case .power: values = summary.mac; label = "Mac"
         case .charge: values = summary.charge; label = "Charge"
-        case .temperature: values = summary.temperature; label = "Temperature"
         }
         func format(_ value: Double?) -> String {
             switch preferences.historyMetric {
             case .power: ReadingFormat.watts(value)
             case .charge: value == nil ? "—" : decimal(value) + "%"
-            case .temperature: preferences.temperatureUnit.format(value)
             }
         }
         return "\(summary.count.formatted()) observations · \(label) average \(format(values.average)) · peak \(format(values.peak))"
@@ -250,15 +246,6 @@ struct HistoryChartView: View {
             }
             .chartYScale(domain: 0...100)
             .chartYAxisLabel { Text("%").font(AppTypography.secondary) }.chartLegend(.hidden)
-        case .temperature:
-            Chart(data) { point in
-                if let value = point.temperature {
-                    LineMark(x: .value("Time", point.timestamp), y: .value("Temperature", preferences.temperatureUnit.convert(value)),
-                             series: .value("Segment", point.segment.uuidString))
-                        .foregroundStyle(.red).interpolationMethod(.linear)
-                }
-            }
-            .chartYAxisLabel { Text(preferences.temperatureUnit.symbol).font(AppTypography.secondary) }.chartLegend(.hidden)
         }
     }
 }

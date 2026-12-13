@@ -10,6 +10,7 @@ xcuserdata/
 
 # Local telemetry, recovery data, diagnostics and release archives
 *.jsonl
+BatteryFlow-*.csv
 *.log
 *.sample.txt
 *.ips

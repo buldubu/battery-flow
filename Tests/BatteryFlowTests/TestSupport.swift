@@ -5,8 +5,8 @@ import Testing
 let testDate = Date(timeIntervalSince1970: 1_780_000_000)
 
 func telemetry(at date: Date = testDate) -> RawPowerTelemetry {
-    RawPowerTelemetry(timestamp: date, chargePercent: 80, rawCurrentCapacity: 2400, rawMaxCapacity: 3000,
-        rawTemperature: 3032, cycleCount: 1226, externalConnected: true, isCharging: false, isFullyCharged: false,
+    RawPowerTelemetry(timestamp: date, chargePercent: 80, capacity: BatteryCapacity(current: 2400, full: 3000),
+        cycleCount: 1226, externalConnected: true, isCharging: false, isFullyCharged: false,
         voltageMillivolts: 12000, amperageMilliamps: 0, adapterRatingWatts: 75,
         systemVoltageInMillivolts: 20000, systemCurrentInMilliamps: 500,
         directAdapterPowerMilliwatts: 10000, directBatteryPowerMilliwatts: 0, directSystemLoadMilliwatts: 10000,

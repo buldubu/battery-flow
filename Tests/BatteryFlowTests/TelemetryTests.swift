@@ -162,13 +162,13 @@ struct TelemetryTests {
         raw.voltageMillivolts = .max
         raw.amperageMilliamps = .min
         raw.chargePercent = 200
-        raw.rawTemperature = .max
+        raw.capacity = BatteryCapacity(current: .max, full: .max)
         let value = PowerMath.snapshot(from: raw)
         #expect(value.battery.watts == nil)
         #expect(value.adapter.watts == nil)
         #expect(value.system.watts == nil)
         #expect(value.chargePercent == nil)
-        #expect(value.temperatureCelsius == nil)
+        #expect(value.energy == nil)
         #expect(!PowerMath.consistent(adapter: .nan, battery: 0, system: 0, externalConnected: true))
     }
 
@@ -182,7 +182,7 @@ struct TelemetryTests {
         #expect(value.system.watts == nil)
         #expect(value.chargePercent == 80)
         #expect(value.cycleCount == 1226)
-        #expect(value.temperatureCelsius != nil)
+        #expect(value.energy != nil)
         #expect(!value.canAnimate)
         #expect(value.errorMessage != nil)
     }

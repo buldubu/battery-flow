@@ -58,12 +58,41 @@ struct PowerReading: Equatable, Sendable {
     }
 }
 
+/// A matched pair in mAh, never the percentage-based CurrentCapacity and MaxCapacity.
+struct BatteryCapacity: Equatable, Sendable {
+    let current: Int64
+    let full: Int64
+    var percent: Double { Double(current) / Double(full) * 100 }
+
+    init?(current: Int64?, full: Int64?) {
+        guard let current, let full, (101...100_000).contains(full), (0...full).contains(current) else { return nil }
+        self.current = current
+        self.full = full
+    }
+}
+
+struct BatteryEnergy: Equatable, Sendable {
+    let remainingWh: Double
+    let fullWh: Double
+    let usesLiveVoltage: Bool
+
+    init?(capacity: BatteryCapacity, nominalMillivolts: Int64?, liveMillivolts: Int64?) {
+        guard let millivolts = nominalMillivolts ?? liveMillivolts,
+              (3_000...30_000).contains(millivolts) else { return nil }
+        // mAh × mV = µWh
+        remainingWh = Double(capacity.current * millivolts) / 1_000_000
+        fullWh = Double(capacity.full * millivolts) / 1_000_000
+        guard fullWh <= 200 else { return nil }
+        usesLiveVoltage = nominalMillivolts == nil
+    }
+}
+
 struct PowerSnapshot: Equatable, Sendable {
     var timestamp: Date?
     var state: PowerState = .unavailable
     var chargePercent: Int?
     var hardwarePercent: Double?
-    var temperatureCelsius: Double?
+    var energy: BatteryEnergy?
     var cycleCount: Int?
     var externalConnected: Bool?
     var isCharging: Bool?
@@ -86,6 +115,11 @@ struct PowerSnapshot: Equatable, Sendable {
     var batteryPowerWatts: Double? { battery.watts }
     var systemPowerWatts: Double? { system.watts }
     var chargeText: String { chargePercent.map { "\($0)%" } ?? "—" }
+    var minutesRemaining: Int? {
+        guard state == .onBattery, !isStale, !isAwaitingPowerData, quality != .inconsistent,
+              let watts = batteryPowerWatts, watts < -0.2, let energy else { return nil }
+        return Int((energy.remainingWh / -watts * 60).rounded())
+    }
     var canAnimate: Bool {
         guard !isStale, !isConnecting, !isAwaitingPowerData, state != .unavailable, quality != .inconsistent else { return false }
         return abs(battery.watts ?? 0) > 0.2 || ((adapter.watts ?? 0) > 0.05 && (system.watts ?? 0) > 0.05)
@@ -105,6 +139,7 @@ struct PowerSnapshot: Equatable, Sendable {
     func stale(message: String) -> Self {
         var copy = self
         copy.isStale = true
+        copy.energy = nil
         copy.state = .unavailable
         copy.adapter = .unavailable
         copy.battery = .unavailable
@@ -119,9 +154,8 @@ struct PowerSnapshot: Equatable, Sendable {
 struct RawPowerTelemetry: Sendable {
     var timestamp = Date()
     var chargePercent: Int?
-    var rawCurrentCapacity: Int64?
-    var rawMaxCapacity: Int64?
-    var rawTemperature: Int64?
+    var capacity: BatteryCapacity?
+    var nominalMillivolts: Int64?
     var cycleCount: Int?
     var externalConnected: Bool?
     var isCharging: Bool?
@@ -179,19 +213,16 @@ enum PowerMath {
             battery = .unavailable
             system = .unavailable
         }
-        let capacity: Double? = {
-            guard let current = raw.rawCurrentCapacity, let max = raw.rawMaxCapacity,
-                  current >= 0, max > 0, max <= 100_000, current <= max else { return nil }
-            return valid(Double(current) / Double(max) * 100, in: 0...100)
-        }()
         return PowerSnapshot(
             timestamp: raw.timestamp,
             state: classify(externalConnected: raw.externalConnected, isCharging: raw.isCharging,
                             isFullyCharged: raw.isFullyCharged, batteryPowerWatts: battery.watts,
                             adapterPowerWatts: adapter.watts),
             chargePercent: raw.chargePercent.flatMap { (0...100).contains($0) ? $0 : nil },
-            hardwarePercent: capacity,
-            temperatureCelsius: raw.rawTemperature.flatMap { valid(Double($0) / 10 - 273.15, in: -20...100) },
+            hardwarePercent: raw.capacity?.percent,
+            energy: raw.capacity.flatMap {
+                BatteryEnergy(capacity: $0, nominalMillivolts: raw.nominalMillivolts, liveMillivolts: raw.voltageMillivolts)
+            },
             cycleCount: raw.cycleCount.flatMap { (0...100_000).contains($0) ? $0 : nil },
             externalConnected: raw.externalConnected, isCharging: raw.isCharging, isFullyCharged: raw.isFullyCharged,
             adapterRatingWatts: raw.adapterRatingWatts.flatMap { valid(Double($0), in: 1...500) },
@@ -279,6 +310,18 @@ enum PowerMath {
 }
 
 enum ReadingFormat {
+    static func wattHours(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return String(format: "%.1f Wh", value)
+    }
+
+    static func duration(minutes: Int) -> String {
+        if minutes < 1 { return "<1m" }
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
+    }
+
     static func watts(_ value: Double?, signed: Bool = false) -> String {
         guard let value else { return "—" }
         if signed && abs(value) <= 0.2 { return "Idle" }

@@ -69,7 +69,7 @@ private struct SettingsView: View {
     }
     var body: some View {
         TabView(selection: $coordinator.selectedTab) {
-            GeneralSettings(preferences: preferences, login: model.loginController)
+            GeneralSettings(preferences: preferences, login: model.loginController, lidPermissions: model.lidPermissions)
                 .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
             HistorySettings(preferences: preferences, history: model.history)
                 .tabItem { Label("History", systemImage: "chart.xyaxis.line") }.tag(SettingsTab.history)
@@ -90,6 +90,7 @@ private struct SettingsView: View {
 private struct GeneralSettings: View {
     @ObservedObject var preferences: AppPreferences
     @ObservedObject var login: LaunchAtLoginController
+    let lidPermissions: LidPermissions
     private var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "Development") (\(info["CFBundleVersion"] as? String ?? "—"))"
@@ -114,10 +115,8 @@ private struct GeneralSettings: View {
                     ForEach(AppAppearance.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Show percentage in menu bar", isOn: $preferences.showPercentage)
-                Picker("Temperature", selection: $preferences.temperatureUnit) {
-                    ForEach(TemperatureUnit.allCases) { Text("\($0.rawValue) (\($0.symbol))").tag($0) }
-                }
             }
+            LidPermissionSettings(permissions: lidPermissions)
             Section("Motion") {
                 Toggle("Animate power flow", isOn: $preferences.animationsEnabled)
                 Text("Animation pauses in Low Power Mode and when Reduce Motion is enabled.")
@@ -129,6 +128,72 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct LidPermissionSettings: View {
+    @State private var permission: LidPermissions.State?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var confirmEnable = false
+    let permissions: LidPermissions
+
+    private var detail: String {
+        switch permission {
+        case .standard: "Ask for administrator approval each time you change Keep Awake with Lid Closed."
+        case .managed: "Any app running as you can change system sleep. Turn this off before uninstalling Battery Flow."
+        case .external: "Your account already has this permission. It’s managed outside Battery Flow."
+        case .unavailable: "This account cannot set up passwordless access."
+        case nil: "Checking sleep permissions…"
+        }
+    }
+
+    var body: some View {
+        Section("Keep Awake") {
+            Toggle("Passwordless Lid Control", isOn: Binding(
+                get: { permission == .managed || permission == .external },
+                set: { enabled in
+                    if enabled { confirmEnable = true }
+                    else { update(false) }
+                }
+            ))
+            .disabled(busy || (permission != .standard && permission != .managed))
+            .alert("Allow passwordless lid control?", isPresented: $confirmEnable) {
+                Button("Cancel", role: .cancel) {}
+                Button("Allow…") { update(true) }
+            } message: {
+                Text("Any app running as you will be able to turn system sleep on or off without a password. This permission stays in effect until you remove it, even if you delete Battery Flow.")
+            }
+            Text(detail).font(AppTypography.secondary).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let error {
+                Text(error).font(AppTypography.secondary).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refresh() }
+        }
+    }
+
+    private func refresh() async {
+        guard !busy else { return }
+        let state = await permissions.state()
+        if !busy && !Task.isCancelled { permission = state }
+    }
+
+    private func update(_ enabled: Bool) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            do { try await permissions.setPasswordless(enabled) }
+            catch is CancellationError {}
+            catch { self.error = error.localizedDescription }
+            permission = await permissions.state()
+            busy = false
+        }
     }
 }
 

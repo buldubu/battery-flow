@@ -28,11 +28,35 @@ actor BatteryTelemetryReader: TelemetryReading {
         guard let properties = unmanaged?.takeRetainedValue() as? [String: Any] else {
             throw BatteryTelemetryError.invalidProperties
         }
-        return Self.decode(properties, powerSource: Self.powerSourceDescription() ?? [:])
+        return Self.decode(properties, powerSource: Self.powerSourceDescription() ?? [:], model: Self.model)
     }
 
+    private static let model: String? = {
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else { return nil }
+        return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+    }()
+
     // Pure decoding also allows missing-key and sentinel fixtures without touching hardware.
-    static func decode(_ properties: [String: Any], powerSource: [String: Any] = [:]) -> RawPowerTelemetry {
+    static func decode(_ properties: [String: Any], powerSource: [String: Any] = [:],
+                       model: String? = nil) -> RawPowerTelemetry {
+        let battery = properties["BatteryData"] as? [String: Any] ?? [:]
+        func pair(_ data: [String: Any], _ current: String, _ full: String) -> BatteryCapacity? {
+            BatteryCapacity(current: signedInteger(data[current]), full: signedInteger(data[full]))
+        }
+        let capacity = pair(properties, "AppleRawCurrentCapacity", "AppleRawMaxCapacity")
+            ?? pair(battery, "AppleRawCurrentCapacity", "AppleRawMaxCapacity")
+            ?? pair(battery, "RemainingCapacity", "FullChargeCapacity")
+            ?? pair(properties, "RemainingCapacity", "FullChargeCapacity")
+        let design = signedInteger(battery["DesignCapacity"] ?? properties["DesignCapacity"])
+        let nominal = [battery["DesignVoltage"], properties["DesignVoltage"],
+                       battery["NominalVoltage"], properties["NominalVoltage"]]
+            .compactMap(signedInteger).first { (3_000...30_000).contains($0) }
+        // M1 Air packs may omit nominal voltage. 49.9 Wh / 4.382 Ah ≈ 11.39 V.
+        // https://support.apple.com/en-us/111883
+        let ratedMillivolts: Int64? = model == "MacBookAir10,1" && design == 4382 ? 11_390 : nil
         let adapter = properties["AdapterDetails"] as? [String: Any] ?? [:]
         let telemetry = properties["PowerTelemetryData"] as? [String: Any] ?? [:]
         let sourceState = powerSource[kIOPSPowerSourceStateKey] as? String
@@ -40,9 +64,8 @@ actor BatteryTelemetryReader: TelemetryReading {
             : (sourceState == kIOPSBatteryPowerValue ? false : boolean(properties["ExternalConnected"]))
         return RawPowerTelemetry(
             chargePercent: integer(powerSource[kIOPSCurrentCapacityKey] ?? properties["CurrentCapacity"]),
-            rawCurrentCapacity: signedInteger(properties["AppleRawCurrentCapacity"]),
-            rawMaxCapacity: signedInteger(properties["AppleRawMaxCapacity"]),
-            rawTemperature: signedInteger(properties["Temperature"]),
+            capacity: capacity,
+            nominalMillivolts: nominal ?? ratedMillivolts,
             cycleCount: integer(properties["CycleCount"]),
             externalConnected: connected,
             isCharging: boolean(powerSource[kIOPSIsChargingKey] ?? properties["IsCharging"]),

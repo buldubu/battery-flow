@@ -4,6 +4,18 @@ Versions 0.3.0–0.3.3 were distributed as local builds.
 
 ## Unreleased
 
+### Added
+
+- A separate menu-bar cup starts and stops a temporary Keep Awake session with one click. Right-click to choose whether to keep the display on, see sleep requests from other apps, or control the persistent sleep override for closed-lid use.
+- The lid control requests macOS approval by default. General settings include optional passwordless access for the two sleep commands.
+
+### Changed
+
+- Replace Temperature with Remaining, showing estimated remaining energy, capacity at full charge, and runtime at the current discharge rate.
+- Remove the temperature chart and unit picker. Older readings remain available in CSV exports.
+- Move the raw battery percentage to the charge indicator tooltip.
+- Keep the latest local rollback backup and move older installer backups to the Trash after a successful update.
+
 ## 0.4.1 — 2026-11-01
 
 ### Changed

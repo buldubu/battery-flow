@@ -98,6 +98,12 @@ class StagedChecks(RepositoryFixture):
             self.git("add", "-f", name)
         self.check(False, "must not be tracked")
 
+    def test_force_added_history_export_is_rejected(self):
+        name = "BatteryFlow-24H-2026-01-01.csv"
+        self.write(name, "timestamp_utc,charge_percent\n")
+        self.git("add", "-f", name)
+        self.check(False, "must not be tracked")
+
     def test_staged_whitespace_is_checked(self):
         self.write("README.md", "# Example \n")
         self.git("add", "README.md")
