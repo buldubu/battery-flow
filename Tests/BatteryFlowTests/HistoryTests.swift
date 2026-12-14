@@ -184,4 +184,70 @@ struct HistoryTests {
         let reopened = await HistoryPersistence(fileURL: url).synchronize(now: testDate, retentionDays: 30)
         #expect(reopened.points == written.points)
     }
+
+    @Test func partialPowerTelemetryBucketsWithoutBreakingSeries() {
+        let points = (0..<1_500).map { offset -> HistoryPoint in
+            var point = historyPoint(at: testDate.addingTimeInterval(Double(offset - 1_499) * 60))
+            point.quality = .partial
+            point.adapterPowerWatts = nil
+            point.adapterSource = .unavailable
+            point.systemPowerWatts = nil
+            point.systemSource = .unavailable
+            point.batteryPowerWatts = -8
+            return point
+        }
+        let samples = HistoryAggregation.samples(points, range: .month, now: testDate)
+        #expect(samples.count <= 602)
+        #expect(Set(samples.map(\.powerSegment)).count == 1)
+        #expect(samples.allSatisfy { $0.battery == -8 && $0.adapter == nil && $0.system == nil })
+    }
+
+    @Test func temporaryPowerDropoutBreaksPowerSegment() {
+        var missing = historyPoint(at: testDate.addingTimeInterval(-60))
+        missing.quality = .partial
+        missing.adapterPowerWatts = nil
+        missing.batteryPowerWatts = nil
+        missing.systemPowerWatts = nil
+        let points = [
+            historyPoint(at: testDate.addingTimeInterval(-120)),
+            missing,
+            historyPoint(at: testDate)
+        ]
+        let samples = HistoryAggregation.samples(points, range: .hour, now: testDate)
+        let validPowerSegments = Set(samples.filter { $0.adapter != nil }.map(\.powerSegment))
+        #expect(validPowerSegments.count == 2)
+    }
+
+    @Test func repeatedRecoveryWriteFailuresCreateOnlyOneBackup() async throws {
+        let original = try encodeHistory([historyPoint(at: testDate.addingTimeInterval(-120))]) + Data("{broken\n".utf8)
+        let files = MemoryHistoryFiles(original)
+        files.failReplace(true)
+        let store = persistence(files)
+        for step in 0..<3 {
+            let status = await store.synchronize(now: testDate.addingTimeInterval(Double(step) * 60), retentionDays: 30,
+                                                 point: historyPoint(at: testDate.addingTimeInterval(Double(step) * 60)))
+            #expect(status.error != nil)
+        }
+        #expect(files.backups.count == 1)
+    }
+
+    @Test @MainActor func recordUsesSnapshotTimestampSoSubsecondDriftCannotCauseTwoMinuteGap() async {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let clock = MutableClock()
+        let store = HistoryStore(preferences: pref.value, files: MemoryHistoryFiles(), clock: clock)
+        await store.record(PowerMath.snapshot(from: telemetry(at: clock.now)))
+        #expect(store.points.count == 1)
+
+        // Snapshot was captured just before the 60s boundary, while clock.now crossed 60s before record() ran.
+        let slightlyEarly = clock.now.addingTimeInterval(59.99)
+        clock.advance(60.01)
+        await store.record(PowerMath.snapshot(from: telemetry(at: slightlyEarly)))
+        #expect(store.points.count == 1)
+
+        // Next tick 1 second later must record instead of waiting another full minute.
+        clock.advance(1)
+        await store.record(PowerMath.snapshot(from: telemetry(at: clock.now)))
+        #expect(store.points.count == 2)
+    }
 }

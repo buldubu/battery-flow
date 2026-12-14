@@ -4,8 +4,8 @@ import SwiftUI
 struct HistoryChartView: View {
     @ObservedObject var store: HistoryStore
     @ObservedObject var preferences: AppPreferences
+    @ObservedObject var exporter: HistoryExportController
     @State private var selectedID: UUID?
-    @StateObject private var exporter = HistoryExportController()
 
     var body: some View {
         let data = store.chartSamples(in: preferences.historyRange)
@@ -149,7 +149,11 @@ struct HistoryChartView: View {
                 if let selected {
                     Text(selected.timestamp.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
                     if selected.observationCount > 1 {
-                        Text("– \(selected.endTimestamp.formatted(.dateTime.hour().minute())) · \(selected.observationCount) readings averaged")
+                        let sameDay = Calendar.current.isDate(selected.timestamp, inSameDayAs: selected.endTimestamp)
+                        let endText = sameDay
+                            ? selected.endTimestamp.formatted(.dateTime.hour().minute())
+                            : selected.endTimestamp.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+                        Text("– \(endText) · \(selected.observationCount) readings averaged")
                             .foregroundStyle(.secondary)
                     }
                 } else {
@@ -171,7 +175,7 @@ struct HistoryChartView: View {
                         Text("Mac using \(ReadingFormat.watts(selected.system))").foregroundStyle(.purple)
                         Text("Battery \(flow.batteryLabel)").foregroundStyle(.orange)
                     }
-                case .charge: Text("Charge \(decimal(selected.charge))%")
+                case .charge: Text(selected.charge.map { "Charge \(decimal($0))%" } ?? "Charge —")
                 }
             } else {
                 Text("Readings follow recorded times; gaps have no observations.").foregroundStyle(.secondary)
@@ -212,23 +216,41 @@ struct HistoryChartView: View {
     private func chart(_ data: [ChartSample]) -> some View {
         switch preferences.historyMetric {
         case .power:
+            let adapterCounts = Dictionary(grouping: data.filter { $0.adapter != nil }, by: \.powerSegment).mapValues(\.count)
+            let macCounts = Dictionary(grouping: data.filter { $0.system != nil }, by: \.powerSegment).mapValues(\.count)
+            let batteryCounts = Dictionary(grouping: data.filter { $0.battery != nil }, by: \.powerSegment).mapValues(\.count)
             Chart {
                 ForEach(data) { point in
                     let flow = HistoryPowerFlow(adapter: point.adapter, system: point.system, battery: point.battery)
                     if let value = flow.adapter {
-                        LineMark(x: .value("Time", point.timestamp), y: .value("Watts", value),
-                                 series: .value("Segment", "Adapter-\(point.powerSegment)"))
-                            .foregroundStyle(by: .value("Flow", "Adapter")).interpolationMethod(.linear)
+                        if adapterCounts[point.powerSegment] == 1 {
+                            PointMark(x: .value("Time", point.timestamp), y: .value("Watts", value))
+                                .foregroundStyle(by: .value("Flow", "Adapter")).symbolSize(24)
+                        } else {
+                            LineMark(x: .value("Time", point.timestamp), y: .value("Watts", value),
+                                     series: .value("Segment", "Adapter-\(point.powerSegment)"))
+                                .foregroundStyle(by: .value("Flow", "Adapter")).interpolationMethod(.linear)
+                        }
                     }
                     if let value = flow.mac {
-                        LineMark(x: .value("Time", point.timestamp), y: .value("Watts", value),
-                                 series: .value("Segment", "Mac-\(point.powerSegment)"))
-                            .foregroundStyle(by: .value("Flow", "Mac")).interpolationMethod(.linear)
+                        if macCounts[point.powerSegment] == 1 {
+                            PointMark(x: .value("Time", point.timestamp), y: .value("Watts", value))
+                                .foregroundStyle(by: .value("Flow", "Mac")).symbolSize(24)
+                        } else {
+                            LineMark(x: .value("Time", point.timestamp), y: .value("Watts", value),
+                                     series: .value("Segment", "Mac-\(point.powerSegment)"))
+                                .foregroundStyle(by: .value("Flow", "Mac")).interpolationMethod(.linear)
+                        }
                     }
                     if let value = flow.battery {
-                        LineMark(x: .value("Time", point.timestamp), y: .value("Watts", value),
-                                 series: .value("Segment", "Battery-\(point.powerSegment)"))
-                            .foregroundStyle(by: .value("Flow", "Battery")).interpolationMethod(.linear)
+                        if batteryCounts[point.powerSegment] == 1 {
+                            PointMark(x: .value("Time", point.timestamp), y: .value("Watts", value))
+                                .foregroundStyle(by: .value("Flow", "Battery")).symbolSize(24)
+                        } else {
+                            LineMark(x: .value("Time", point.timestamp), y: .value("Watts", value),
+                                     series: .value("Segment", "Battery-\(point.powerSegment)"))
+                                .foregroundStyle(by: .value("Flow", "Battery")).interpolationMethod(.linear)
+                        }
                     }
                 }
                 RuleMark(y: .value("Zero", 0)).foregroundStyle(.secondary.opacity(0.65))
@@ -237,11 +259,17 @@ struct HistoryChartView: View {
             .chartYAxisLabel { Text("W").font(AppTypography.secondary) }
             .chartLegend(.hidden)
         case .charge:
+            let chargeCounts = Dictionary(grouping: data.filter { $0.charge != nil }, by: \.segment).mapValues(\.count)
             Chart(data) { point in
                 if let value = point.charge {
-                    LineMark(x: .value("Time", point.timestamp), y: .value("Charge", value),
-                             series: .value("Segment", point.segment.uuidString))
-                        .foregroundStyle(.green).interpolationMethod(.linear)
+                    if chargeCounts[point.segment] == 1 {
+                        PointMark(x: .value("Time", point.timestamp), y: .value("Charge", value))
+                            .foregroundStyle(.green).symbolSize(24)
+                    } else {
+                        LineMark(x: .value("Time", point.timestamp), y: .value("Charge", value),
+                                 series: .value("Segment", point.segment.uuidString))
+                            .foregroundStyle(.green).interpolationMethod(.linear)
+                    }
                 }
             }
             .chartYScale(domain: 0...100)

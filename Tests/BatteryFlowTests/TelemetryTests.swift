@@ -149,6 +149,7 @@ struct TelemetryTests {
         #expect(value.adapter.watts == nil)
         #expect(value.battery.watts == nil)
         #expect(value.system.watts == nil)
+        #expect(value.powerUpdatedAt == nil)
         #expect(value.state == .unavailable)
     }
 
@@ -245,11 +246,15 @@ struct TelemetryTests {
     }
 
     @Test func staleReadingsRetainTimestampButHidePower() {
-        let last = PowerMath.snapshot(from: telemetry())
+        var last = PowerMath.snapshot(from: telemetry())
+        last.isConnecting = true
+        last.isAwaitingPowerData = true
         let value = last.stale(message: "Read failed")
         #expect(value.timestamp == testDate)
         #expect(value.chargePercent == 80)
         #expect(value.isStale)
+        #expect(!value.isConnecting)
+        #expect(!value.isAwaitingPowerData)
         #expect(value.battery.watts == nil)
         #expect(!value.canAnimate)
         #expect(value.state == .unavailable)

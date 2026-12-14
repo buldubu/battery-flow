@@ -244,6 +244,11 @@ class SoakValidation(unittest.TestCase):
             ["charged state contradicts battery flow"],
         )
 
+    def test_soak_process_matcher_uses_posix_ere_for_arguments(self):
+        source = (SOURCE / "Scripts/soak-test.py").read_text()
+        self.assertIn(r'([[:space:]]|$)', source)
+        self.assertNotIn(r'(\s|$)', source)
+
 
 if __name__ == "__main__":
     unittest.main()

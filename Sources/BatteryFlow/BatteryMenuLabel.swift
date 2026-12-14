@@ -29,26 +29,32 @@ enum BatteryMenuImage {
         let key = "\(symbol)|\(percentage)|\(charging ? snapshot.chargeText : "")" as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
-        let text = NSAttributedString(string: percentage, attributes: [
+        let textAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
             .foregroundColor: NSColor.black
-        ])
+        ]
+        let textSize = NSAttributedString(string: percentage, attributes: textAttributes).size()
         let iconWidth: CGFloat = symbol == "sailboat.fill" ? 18 : 25
-        let width = iconWidth + (showPercentage ? 4 + ceil(text.size().width) : 0)
-        let image = NSImage(size: NSSize(width: width, height: 18))
-        image.lockFocus()
-        if charging {
-            drawChargingBattery(percent: snapshot.chargePercent)
-        } else {
-            let bounds = symbol == "powerplug.fill"
-                ? NSRect(x: 3.5, y: 2, width: 18, height: 14)
-                : NSRect(x: 0, y: 0, width: iconWidth, height: 18)
-            drawSymbol(symbol, in: bounds)
+        let width = iconWidth + (showPercentage ? 4 + ceil(textSize.width) : 0)
+        let chargePercent = snapshot.chargePercent
+        let image = NSImage(size: NSSize(width: width, height: 18), flipped: false) { _ in
+            if charging {
+                Self.drawChargingBattery(percent: chargePercent)
+            } else {
+                let bounds = symbol == "powerplug.fill"
+                    ? NSRect(x: 3.5, y: 2, width: 18, height: 14)
+                    : NSRect(x: 0, y: 0, width: iconWidth, height: 18)
+                Self.drawSymbol(symbol, in: bounds)
+            }
+            if showPercentage {
+                let text = NSAttributedString(string: percentage, attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+                    .foregroundColor: NSColor.black
+                ])
+                text.draw(at: NSPoint(x: iconWidth + 4, y: floor((18 - text.size().height) / 2)))
+            }
+            return true
         }
-        if showPercentage {
-            text.draw(at: NSPoint(x: iconWidth + 4, y: floor((18 - text.size().height) / 2)))
-        }
-        image.unlockFocus()
         image.isTemplate = true
         cache.setObject(image, forKey: key)
         return image

@@ -25,21 +25,28 @@ struct LidPermissions: Sendable {
 
     func state() async -> State {
         guard uid > 0 else { return .unavailable }
-        let exists = FileManager.default.fileExists(atPath: rulePath)
+        let exists = Self.regularFileExists(at: rulePath)
         let listing = try? await run("/usr/bin/sudo", ["-n", "-k", "-l"], 3)
         return Self.state(ruleExists: exists, listing: String(decoding: listing ?? Data(), as: UTF8.self))
     }
 
+    private static func regularFileExists(at path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFREG
+    }
+
     // The listing is informational only. sudo decides access on each actual request.
     static func state(ruleExists: Bool, listing: String) -> State {
-        if ruleExists { return .managed }
         let commands = listing.split(whereSeparator: \.isNewline).flatMap { line -> [String] in
             guard let prefix = line.range(of: "NOPASSWD:"),
                   ["(root)", "(ALL)", "(ALL : ALL)"].contains(line[..<prefix.lowerBound].trimmingCharacters(in: .whitespaces))
             else { return [] }
             return line[prefix.upperBound...].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         }
-        return commands.contains("\(pmset) 0") && commands.contains("\(pmset) 1") ? .external : .standard
+        let granted = commands.contains("\(pmset) 0") && commands.contains("\(pmset) 1")
+        if ruleExists { return granted ? .managed : .unavailable }
+        return granted ? .external : .standard
     }
 
     func changeSleep(_ disabled: Bool) async throws {
@@ -66,7 +73,7 @@ struct LidPermissions: Sendable {
         rule=\(rulePath)
         /usr/sbin/visudo -c
         stage=$(/usr/bin/mktemp -d /private/etc/sudoers.d/.batteryflow.XXXXXXXX)
-        trap '/bin/rm -f "$stage/expected"; /bin/rmdir "$stage"' EXIT
+        trap '[ ! -e "$rule" ] && [ -f "$stage/previous" ] && /bin/mv "$stage/previous" "$rule" || true; /bin/rm -f "$stage/expected" "$stage/previous"; /bin/rmdir "$stage" 2>/dev/null || true' EXIT
         /usr/bin/printf '%s\\n' '# Managed by Battery Flow (lid sleep v1)' \
           '#\(uid) ALL=(root) NOPASSWD: \(Self.pmset) 1, \(Self.pmset) 0' > "$stage/expected"
         /usr/sbin/chown root:wheel "$stage/expected"

@@ -67,7 +67,9 @@ struct HistoryPoint: Codable, Identifiable, Equatable, Sendable {
 
 struct HistoryStatus: Sendable {
     var revision: Int
+    var dataRevision: Int
     var points: [HistoryPoint]
+    var excludedPowerCount: Int
     var pendingCount: Int
     var error: String?
     var warning: String?
@@ -115,8 +117,11 @@ actor HistoryPersistence {
     private var loaded = false
     private var rewriteRequired = false
     private var recoveringOwnWrite = false
+    private var recoveryBackupCreated = false
     private var warning: String?
     private var revision = 0
+    private var dataRevision = 0
+    private var excludedPowerCount = 0
     private var lastPrune = Date.distantPast
     private var retentionDays = 30
     private var clearedAt = Date.distantPast
@@ -133,11 +138,14 @@ actor HistoryPersistence {
 
     func synchronize(now: Date, retentionDays: Int, point: HistoryPoint? = nil) -> HistoryStatus {
         var failure: String?
-        do { try loadIfNeeded() } catch { failure = error.localizedDescription }
+        var mutatedPoints = false
+        do { mutatedPoints = try loadIfNeeded() } catch { failure = error.localizedDescription }
         if let point, point.timestamp > clearedAt,
            points.last.map({ point.timestamp.timeIntervalSince($0.timestamp) >= Self.sampleInterval }) ?? true {
             points.append(point)
             pending.append(point)
+            if !point.powerIsConsistent { excludedPowerCount += 1 }
+            mutatedPoints = true
         }
         // Failed reads can outlast a retention boundary between scheduled disk prunes.
         let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86400)
@@ -145,13 +153,19 @@ actor HistoryPersistence {
         if !expiredPending.isEmpty {
             pending.removeAll { expiredPending.contains($0.id) }
             points.removeAll { expiredPending.contains($0.id) }
+            recomputeExcludedPowerCount()
+            mutatedPoints = true
         }
         if self.retentionDays != retentionDays || now.timeIntervalSince(lastPrune) >= 6 * 3600 {
             self.retentionDays = retentionDays
             lastPrune = now
             let retained = points.filter { $0.timestamp >= cutoff }
-            if retained.count != points.count { rewriteRequired = true }
-            points = retained
+            if retained.count != points.count {
+                rewriteRequired = true
+                points = retained
+                recomputeExcludedPowerCount()
+                mutatedPoints = true
+            }
             pending.removeAll { $0.timestamp < cutoff }
         }
         if failure == nil {
@@ -159,9 +173,11 @@ actor HistoryPersistence {
                 if rewriteRequired {
                     try files.replace(encode(points), at: fileURL)
                     rewriteRequired = false
+                    recoveryBackupCreated = false
                     pending = []
                 } else if !pending.isEmpty {
                     try files.append(encode(pending), to: fileURL)
+                    recoveryBackupCreated = false
                     pending = []
                 }
             } catch {
@@ -171,6 +187,7 @@ actor HistoryPersistence {
                 failure = error.localizedDescription
             }
         }
+        if mutatedPoints { dataRevision += 1 }
         revision += 1
         return status(error: failure)
     }
@@ -178,12 +195,15 @@ actor HistoryPersistence {
     func clear(now: Date) -> HistoryStatus {
         do {
             try files.replace(Data(), at: fileURL)
+            if !points.isEmpty { dataRevision += 1 }
             points = []
             pending = []
+            excludedPowerCount = 0
             warning = nil
             loaded = true
             rewriteRequired = false
             recoveringOwnWrite = false
+            recoveryBackupCreated = false
             clearedAt = now
             revision += 1
             return status(error: nil)
@@ -193,12 +213,18 @@ actor HistoryPersistence {
         }
     }
 
-    private func status(error: String?) -> HistoryStatus {
-        HistoryStatus(revision: revision, points: points, pendingCount: pending.count, error: error, warning: warning)
+    private func recomputeExcludedPowerCount() {
+        excludedPowerCount = points.filter { !$0.powerIsConsistent }.count
     }
 
-    private func loadIfNeeded() throws {
-        guard !loaded else { return }
+    private func status(error: String?) -> HistoryStatus {
+        HistoryStatus(revision: revision, dataRevision: dataRevision, points: points,
+                      excludedPowerCount: excludedPowerCount, pendingCount: pending.count,
+                      error: error, warning: warning)
+    }
+
+    private func loadIfNeeded() throws -> Bool {
+        guard !loaded else { return false }
         let data = try files.read(fileURL) ?? Data()
         var disk: [HistoryPoint] = []
         var damaged = 0
@@ -217,18 +243,25 @@ actor HistoryPersistence {
             throw HealthReadError.failed("History could not be decoded. The original file has been left untouched.")
         }
         if damaged > 0 || (!data.isEmpty && data.last != 0x0A) {
-            let backup = try files.backup(fileURL)
-            warning = "Recovered \(disk.count) samples; \(damaged) damaged lines. Original saved as \(backup.lastPathComponent)."
+            if !recoveryBackupCreated {
+                let backup = try files.backup(fileURL)
+                recoveryBackupCreated = true
+                warning = "Recovered \(disk.count) samples; \(damaged) damaged lines. Original saved as \(backup.lastPathComponent)."
+            }
             rewriteRequired = true
         }
         let savedIDs = Set(disk.map(\.id))
         pending.removeAll { savedIDs.contains($0.id) }
         var seen = Set<UUID>()
-        points = (disk + pending).sorted { $0.timestamp < $1.timestamp }.filter { seen.insert($0.id).inserted }
+        let merged = (disk + pending).sorted { $0.timestamp < $1.timestamp }.filter { seen.insert($0.id).inserted }
+        let changed = merged != points
+        points = merged
+        if changed { recomputeExcludedPowerCount() }
         loaded = true
         recoveringOwnWrite = false
         // A retry must reapply retention after it reloads the on-disk copy.
         lastPrune = .distantPast
+        return changed
     }
     private func encode(_ points: [HistoryPoint]) throws -> Data {
         var data = Data()
@@ -280,10 +313,12 @@ enum HistoryAggregation {
         for point in filtered {
             let index = Int(point.timestamp.timeIntervalSince1970 / width)
             let gap = previous.map { point.timestamp.timeIntervalSince($0.timestamp) >= 120 } ?? false
-            let powerBreak = previous.map { !$0.powerIsConsistent || !point.powerIsConsistent
-                || $0.adapterPowerWatts == nil || point.adapterPowerWatts == nil
-                || $0.batteryPowerWatts == nil || point.batteryPowerWatts == nil
-                || $0.systemPowerWatts == nil || point.systemPowerWatts == nil } ?? false
+            let powerBreak = previous.map { prev in
+                !prev.powerIsConsistent || !point.powerIsConsistent
+                    || (prev.adapterPowerWatts == nil) != (point.adapterPowerWatts == nil)
+                    || (prev.batteryPowerWatts == nil) != (point.batteryPowerWatts == nil)
+                    || (prev.systemPowerWatts == nil) != (point.systemPowerWatts == nil)
+            } ?? false
             if index != bucketIndex || gap || powerBreak { flush() }
             if gap { segment = point.id }
             if gap || powerBreak { powerSegment = point.id }
@@ -308,6 +343,7 @@ final class HistoryStore: ObservableObject {
     private let preferences: AppPreferences
     private let clock: any MonitorClock
     private var revision = -1
+    private var dataRevision = -1
     private var chartRevision = 0
     private var lastRecordAttempt = Date.distantPast
     private var cache: [HistoryRange: (Int, Int, [ChartSample])] = [:]
@@ -327,9 +363,10 @@ final class HistoryStore: ObservableObject {
     }
     func load() async { await retry() }
     func record(_ snapshot: PowerSnapshot) async {
-        guard snapshot.timestamp != nil, !snapshot.isStale else { return }
-        guard clock.now.timeIntervalSince(lastRecordAttempt) >= 60 else { return }
-        lastRecordAttempt = clock.now
+        guard let timestamp = snapshot.timestamp, !snapshot.isStale else { return }
+        let elapsed = timestamp.timeIntervalSince(lastRecordAttempt)
+        guard elapsed < 0 || elapsed >= 60 else { return }
+        lastRecordAttempt = timestamp
         let point = preferences.recordingEnabled && snapshot.state != .unavailable ? HistoryPoint(snapshot: snapshot) : nil
         apply(await persistence.synchronize(now: clock.now, retentionDays: preferences.retentionDays, point: point))
     }
@@ -364,11 +401,12 @@ final class HistoryStore: ObservableObject {
         if errorMessage != status.error { errorMessage = status.error }
         if recoveryWarning != status.warning { recoveryWarning = status.warning }
         if pendingCount != status.pendingCount { pendingCount = status.pendingCount }
-        // Avoid publishing the entire history on live, sub-minute telemetry refreshes.
-        if points != status.points {
+        // Avoid scanning or republishing the full history when only metadata changed.
+        if status.dataRevision != dataRevision {
+            dataRevision = status.dataRevision
             points = status.points
             chartRevision += 1
-            excludedPowerCount = points.filter { !$0.powerIsConsistent }.count
+            excludedPowerCount = status.excludedPowerCount
             cache = [:]
             summaryCache = [:]
         }

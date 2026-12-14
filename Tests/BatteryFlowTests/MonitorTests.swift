@@ -121,6 +121,60 @@ struct MonitorTests {
         #expect(await reader.reads == 2)
         #expect(!monitor.snapshot.isStale)
     }
+
+    @Test @MainActor func shortSleepResetsPresentationSmoothingAndCachedPower() async {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let clock = MutableClock()
+        let history = HistoryStore(preferences: pref.value, files: MemoryHistoryFiles(), clock: clock)
+        let reader = MockTelemetryReader()
+        var raw = telemetry()
+        raw.externalConnected = false
+        raw.directAdapterPowerMilliwatts = 0
+        raw.directBatteryPowerMilliwatts = -20000
+        raw.directSystemLoadMilliwatts = 20000
+        raw.powerSampleCounter = 1
+        raw.batteryPowerSampleCounter = 1
+        raw.systemLoadSampleCounter = 1
+        await reader.setReading(raw)
+        let monitor = PowerMonitor(history: history, reader: reader, healthReader: MockHealthReader(), clock: clock)
+        await monitor.refresh()
+        #expect(monitor.snapshot.system.watts == 20)
+
+        monitor.setSleeping(true)
+        clock.advance(20)
+        monitor.setSleeping(false)
+        // Before counters advance, pre-sleep wattages must not leak into post-wake presentation.
+        await monitor.refresh()
+        #expect(monitor.snapshot.isAwaitingPowerData)
+        #expect(monitor.snapshot.system.watts == nil)
+
+        // When fresh telemetry arrives after wake, smoothing must reset instead of blending pre-sleep 20 W.
+        raw.directBatteryPowerMilliwatts = -6000
+        raw.directSystemLoadMilliwatts = 6000
+        raw.batteryPowerSampleCounter = 2
+        raw.systemLoadSampleCounter = 2
+        await reader.setReading(raw)
+        clock.advance(1)
+        await monitor.refresh()
+        #expect(monitor.snapshot.system.watts == 6)
+    }
+
+    @Test @MainActor func backwardClockStepAllowsHealthRefresh() async {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let clock = MutableClock()
+        let healthReader = MockHealthReader()
+        let history = HistoryStore(preferences: pref.value, files: MemoryHistoryFiles(), clock: clock)
+        let monitor = PowerMonitor(history: history, reader: MockTelemetryReader(), healthReader: healthReader, clock: clock)
+        monitor.refreshHealth()
+        await awaitHealth(monitor)
+        #expect(await healthReader.reads == 1)
+        clock.advance(-120)
+        monitor.refreshHealth()
+        await awaitHealth(monitor)
+        #expect(await healthReader.reads == 2)
+    }
 }
 
 struct LiveIntegrationTests {

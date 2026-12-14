@@ -119,7 +119,7 @@ def main():
     with (app_bundle / "Contents/Info.plist").open("rb") as info_file:
         bundle = plistlib.load(info_file)
     executable = app_bundle / "Contents/MacOS" / bundle["CFBundleExecutable"]
-    result = subprocess.run(["pgrep", "-f", "^" + re.escape(str(executable)) + "$"],
+    result = subprocess.run(["pgrep", "-f", "^" + re.escape(str(executable)) + r"([[:space:]]|$)"],
                             text=True, capture_output=True)
     if result.returncode:
         sys.exit(f"App is not running from {app_bundle}")

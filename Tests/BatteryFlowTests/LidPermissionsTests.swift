@@ -12,6 +12,7 @@ struct LidPermissionsTests {
         #expect(LidPermissions.state(ruleExists: false, listing: "(nobody) NOPASSWD: \(commands)") == .standard)
         #expect(LidPermissions.state(ruleExists: false, listing: listing) == .external)
         #expect(LidPermissions.state(ruleExists: true, listing: listing) == .managed)
+        #expect(LidPermissions.state(ruleExists: true, listing: "") == .unavailable)
         #expect(LidPermissions.state(ruleExists: false, listing: "(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1") == .standard)
     }
 

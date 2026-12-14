@@ -23,12 +23,12 @@ for app_pid in $(pgrep -x -u "$(id -u)" BatteryFlow || true); do
 done
 
 # Stop the old writer before taking the history snapshot.
-pkill -x BatteryFlow 2>/dev/null || true
+pkill -x -u "$(id -u)" BatteryFlow 2>/dev/null || true
 for attempt in {1..50}; do
-    pgrep -x BatteryFlow >/dev/null || break
+    pgrep -x -u "$(id -u)" BatteryFlow >/dev/null || break
     sleep 0.1
 done
-if pgrep -x BatteryFlow >/dev/null; then
+if pgrep -x -u "$(id -u)" BatteryFlow >/dev/null; then
     echo "Battery Flow did not exit; installation stopped before replacing it." >&2
     exit 1
 fi
@@ -40,7 +40,7 @@ if ! ditto "$SOURCE" "$DESTINATION" || ! codesign --verify --deep --strict "$DES
     rm -rf "$DESTINATION"
     if [[ -d "$ROLLBACK_DIR/BatteryFlow.app" ]]; then
         ditto "$ROLLBACK_DIR/BatteryFlow.app" "$DESTINATION"
-        open "$DESTINATION"
+        open "$DESTINATION" "${launch_args[@]}"
     fi
     echo "Installation failed; the previous application was restored." >&2
     exit 1

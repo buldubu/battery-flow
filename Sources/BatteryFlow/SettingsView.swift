@@ -7,7 +7,8 @@ enum SettingsTab: Hashable { case general, history, battery }
 @MainActor
 final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelegate {
     @Published var selectedTab: SettingsTab = .general
-    private let model: AppModel
+    @Published private(set) var lidRefreshToken = 0
+    private weak var model: AppModel?
     private var controller: NSWindowController?
     private var appearanceSubscription: AnyCancellable?
 
@@ -19,9 +20,12 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
         }
     }
     func show(tab: SettingsTab? = nil) {
+        guard let model else { return }
         if let tab { selectedTab = tab }
         if controller == nil {
-            let host = NSHostingController(rootView: SettingsView(model: model, coordinator: self))
+            let host = NSHostingController(rootView: SettingsView(
+                preferences: model.preferences, monitor: model.monitor, history: model.history,
+                loginController: model.loginController, lidPermissions: model.lidPermissions, coordinator: self))
             let window = NSWindow(contentViewController: host)
             window.title = "Battery Flow Settings"
             window.styleMask = [.titled, .closable, .miniaturizable]
@@ -33,11 +37,15 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
             controller = NSWindowController(window: window)
         }
         model.loginController.refresh()
+        lidRefreshToken &+= 1
         NSApp.activate(ignoringOtherApps: true)
         controller?.showWindow(nil)
         controller?.window?.makeKeyAndOrderFront(nil)
     }
-    func windowDidBecomeKey(_ notification: Notification) { model.loginController.refresh() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        model?.loginController.refresh()
+        lidRefreshToken &+= 1
+    }
     private static func appearance(_ preference: AppAppearance) -> NSAppearance? {
         switch preference {
         case .system: nil
@@ -58,22 +66,21 @@ enum SystemSettings {
 }
 
 private struct SettingsView: View {
-    let model: AppModel
+    @ObservedObject var preferences: AppPreferences
+    let monitor: PowerMonitor
+    let history: HistoryStore
+    let loginController: LaunchAtLoginController
+    let lidPermissions: LidPermissions
     @ObservedObject var coordinator: SettingsWindowController
-    @ObservedObject private var preferences: AppPreferences
 
-    init(model: AppModel, coordinator: SettingsWindowController) {
-        self.model = model
-        self.coordinator = coordinator
-        preferences = model.preferences
-    }
     var body: some View {
         TabView(selection: $coordinator.selectedTab) {
-            GeneralSettings(preferences: preferences, login: model.loginController, lidPermissions: model.lidPermissions)
+            GeneralSettings(preferences: preferences, login: loginController,
+                            lidPermissions: lidPermissions, lidRefreshToken: coordinator.lidRefreshToken)
                 .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            HistorySettings(preferences: preferences, history: model.history)
+            HistorySettings(preferences: preferences, history: history)
                 .tabItem { Label("History", systemImage: "chart.xyaxis.line") }.tag(SettingsTab.history)
-            BatterySettings(monitor: model.monitor)
+            BatterySettings(monitor: monitor)
                 .tabItem { Label("Battery", systemImage: "battery.75percent") }.tag(SettingsTab.battery)
         }
         .padding(16)
@@ -91,6 +98,7 @@ private struct GeneralSettings: View {
     @ObservedObject var preferences: AppPreferences
     @ObservedObject var login: LaunchAtLoginController
     let lidPermissions: LidPermissions
+    let lidRefreshToken: Int
     private var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "Development") (\(info["CFBundleVersion"] as? String ?? "—"))"
@@ -116,7 +124,7 @@ private struct GeneralSettings: View {
                 }
                 Toggle("Show percentage in menu bar", isOn: $preferences.showPercentage)
             }
-            LidPermissionSettings(permissions: lidPermissions)
+            LidPermissionSettings(permissions: lidPermissions, refreshToken: lidRefreshToken)
             Section("Motion") {
                 Toggle("Animate power flow", isOn: $preferences.animationsEnabled)
                 Text("Animation pauses in Low Power Mode and when Reduce Motion is enabled.")
@@ -137,13 +145,14 @@ private struct LidPermissionSettings: View {
     @State private var error: String?
     @State private var confirmEnable = false
     let permissions: LidPermissions
+    let refreshToken: Int
 
     private var detail: String {
         switch permission {
         case .standard: "Ask for administrator approval each time you change Keep Awake with Lid Closed."
         case .managed: "Any app running as you can change system sleep. Turn this off before uninstalling Battery Flow."
         case .external: "Your account already has this permission. It’s managed outside Battery Flow."
-        case .unavailable: "This account cannot set up passwordless access."
+        case .unavailable: "Passwordless access is unavailable for this account or the existing rule could not be verified."
         case nil: "Checking sleep permissions…"
         }
     }
@@ -171,10 +180,7 @@ private struct LidPermissionSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task { await refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await refresh() }
-        }
+        .task(id: refreshToken) { await refresh() }
     }
 
     private func refresh() async {
@@ -225,7 +231,8 @@ private struct HistorySettings: View {
                     SettingsReadout("Waiting to save", value: history.pendingCount.formatted())
                 }
                 if history.excludedPowerCount > 0 {
-                    Text("\(history.excludedPowerCount) samples have inconsistent power values and are excluded from power graphs. Their other measurements are preserved.")
+                    let count = history.excludedPowerCount
+                    Text("\(count) \(count == 1 ? "sample has" : "samples have") inconsistent power values and \(count == 1 ? "is" : "are") excluded from power graphs. \(count == 1 ? "Its" : "Their") other measurements are preserved.")
                         .font(AppTypography.secondary).foregroundStyle(.secondary)
                 }
                 if let error = history.errorMessage {
@@ -257,7 +264,9 @@ private struct HistorySettings: View {
             }
             Button("Cancel", role: .cancel) { pendingRetention = nil }
         } message: {
-            Text("This removes \(history.countOlder(than: pendingRetention ?? preferences.retentionDays)) samples older than \(pendingRetention ?? preferences.retentionDays) \((pendingRetention ?? preferences.retentionDays) == 1 ? "day" : "days").")
+            let days = pendingRetention ?? preferences.retentionDays
+            let count = history.countOlder(than: days)
+            Text("This removes \(count) \(count == 1 ? "sample" : "samples") older than \(days) \(days == 1 ? "day" : "days").")
         }
     }
     private func requestRetention(_ days: Int) {

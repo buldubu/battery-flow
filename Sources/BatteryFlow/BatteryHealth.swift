@@ -63,8 +63,15 @@ protocol HealthReading: Sendable {
 /// Runs only a fixed system tool in production. The injectable command also tests timeouts.
 struct SystemProfilerHealthReader: HealthReading {
     func readHealth() async throws -> ProfiledBatteryHealth {
-        let data = try await BoundedCommand.run(
-            executable: "/usr/sbin/system_profiler", arguments: ["SPPowerDataType", "-json"], timeout: 10)
+        let data: Data
+        do {
+            data = try await BoundedCommand.run(
+                executable: "/usr/sbin/system_profiler", arguments: ["SPPowerDataType", "-json"], timeout: 10)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw HealthReadError.failed("Battery health refresh failed or exceeded its time limit.")
+        }
         return try Self.parse(from: data)
     }
     static func parse(from data: Data) throws -> ProfiledBatteryHealth {
@@ -100,33 +107,129 @@ struct SystemProfilerHealthReader: HealthReading {
     }
 }
 
+enum BoundedCommandError: LocalizedError, Equatable {
+    case failed(Int32)
+    case timedOut
+    var errorDescription: String? {
+        switch self {
+        case let .failed(status): "Command exited with status \(status)."
+        case .timedOut: "Command exceeded its time limit."
+        }
+    }
+}
+
 enum BoundedCommand {
-    static func run(executable: String, arguments: [String], timeout: TimeInterval) async throws -> Data {
-        try await Task.detached(priority: .utility) {
-            let process = Process()
-            let output = Pipe()
+    private final class Runner: @unchecked Sendable {
+        private let lock = NSLock()
+        private let process = Process()
+        private let output = Pipe()
+        private var watchdog: DispatchWorkItem?
+        private var timedOut = false
+        private var cancelled = false
+        private var finished = false
+        private var continuation: CheckedContinuation<Data, any Error>?
+
+        func start(executable: String, arguments: [String], timeout: TimeInterval,
+                   continuation: CheckedContinuation<Data, any Error>) {
+            self.continuation = continuation
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
-            defer { try? output.fileHandleForReading.close() }
-            try process.run()
-            let watchdog = DispatchWorkItem {
-                guard process.isRunning else { return }
-                process.terminate()
-                Thread.sleep(forTimeInterval: min(0.25, timeout / 2))
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+
+            if lock.withLock({ cancelled }) {
+                try? output.fileHandleForReading.close()
+                resume(with: .failure(CancellationError()))
+                return
             }
+            do {
+                try process.run()
+            } catch {
+                try? output.fileHandleForReading.close()
+                resume(with: .failure(error))
+                return
+            }
+
+            let grace = min(0.25, timeout / 2)
+            let watchdog = DispatchWorkItem { [weak self] in
+                self?.terminateProcess(isTimeout: true, grace: grace)
+            }
+            lock.withLock { self.watchdog = watchdog }
             DispatchQueue.global(qos: .utility).asyncAfter(
-                deadline: .now() + max(0.01, timeout - min(0.25, timeout / 2)), execute: watchdog)
-            defer { watchdog.cancel() }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                throw HealthReadError.failed("Battery health refresh failed or exceeded its time limit.")
+                deadline: .now() + max(0.01, timeout - grace), execute: watchdog)
+
+            // Block on a GCD utility thread rather than Swift's cooperative thread pool.
+            DispatchQueue.global(qos: .utility).async { [self] in
+                defer { try? output.fileHandleForReading.close() }
+                let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
+                process.waitUntilExit()
+                let (wasCancelled, wasTimedOut) = lock.withLock {
+                    self.watchdog?.cancel()
+                    self.watchdog = nil
+                    return (cancelled, timedOut)
+                }
+                if wasCancelled {
+                    resume(with: .failure(CancellationError()))
+                } else if wasTimedOut {
+                    resume(with: .failure(BoundedCommandError.timedOut))
+                } else if process.terminationStatus == 0 {
+                    resume(with: .success(data))
+                } else {
+                    resume(with: .failure(BoundedCommandError.failed(process.terminationStatus)))
+                }
             }
-            return data
-        }.value
+        }
+
+        func cancel() {
+            let shouldTerminate = lock.withLock { () -> Bool in
+                cancelled = true
+                watchdog?.cancel()
+                watchdog = nil
+                return !finished
+            }
+            if shouldTerminate {
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    self?.terminateProcess(isTimeout: false, grace: 0.25)
+                }
+            }
+        }
+
+        private func terminateProcess(isTimeout: Bool, grace: TimeInterval) {
+            let shouldKill = lock.withLock { () -> Bool in
+                guard !finished else { return false }
+                if isTimeout { timedOut = true }
+                return true
+            }
+            guard shouldKill, process.isRunning else { return }
+            process.terminate()
+            Thread.sleep(forTimeInterval: grace)
+            if lock.withLock({ !finished }) && process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
+
+        private func resume(with result: Result<Data, any Error>) {
+            let continuation = lock.withLock { () -> CheckedContinuation<Data, any Error>? in
+                guard !finished else { return nil }
+                finished = true
+                let pending = self.continuation
+                self.continuation = nil
+                return pending
+            }
+            continuation?.resume(with: result)
+        }
+    }
+
+    static func run(executable: String, arguments: [String], timeout: TimeInterval) async throws -> Data {
+        try Task.checkCancellation()
+        let runner = Runner()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                runner.start(executable: executable, arguments: arguments, timeout: timeout, continuation: continuation)
+            }
+        } onCancel: {
+            runner.cancel()
+        }
     }
 }
 

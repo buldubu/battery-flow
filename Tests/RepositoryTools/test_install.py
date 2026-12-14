@@ -76,3 +76,9 @@ class BackupRetentionTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertTrue(custom.is_dir())
         self.assertTrue((self.previous / "extra.txt").is_file())
+
+    def test_process_stopping_is_scoped_to_current_user(self):
+        source = INSTALLER.read_text()
+        self.assertIn('pkill -x -u "$(id -u)" BatteryFlow', source)
+        self.assertNotIn('pkill -x BatteryFlow', source)
+        self.assertNotIn('pgrep -x BatteryFlow', source)

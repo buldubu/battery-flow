@@ -16,6 +16,17 @@ Versions 0.3.0–0.3.3 were distributed as local builds.
 - Move the raw battery percentage to the charge indicator tooltip.
 - Keep the latest local rollback backup and move older installer backups to the Trash after a successful update.
 
+### Fixed
+
+- Preserve continuous series and the 600-point bucketing limit for partial power telemetry, render isolated single-sample chart segments with points, and include dates on cross-midnight bucket spans.
+- Reset presentation caching and smoothing across sleep/wake cycles and telemetry read failures, clear stale transition flags, and omit power timestamps when all power channels are unavailable.
+- Observe `AppleSmartBattery` interest notifications directly so settled connected hidden polling returns to 30/60 seconds, and unregister `PowerEvents` observers safely on `deinit`.
+- Run `BoundedCommand` off Swift's cooperative thread pool with full `Task` cancellation support and a dedicated error type.
+- Keep CSV export state alive across popover dismissal by hoisting `HistoryExportController` onto `AppModel`.
+- Avoid background `sudo -l` checks while Settings is closed, verify regular non-symlink rule files and active grants for lid permissions, and harden removal cleanup.
+- Deduplicate history recovery backups across repeated write failures, eliminate sub-second recording drift gaps and backward clock stalls, and track history mutations by data revision instead of scanning on the main actor.
+- Render menu-bar icons with `NSImage(size:flipped:drawingHandler:)` for dynamic Retina scaling, size popovers for the active screen, add a VoiceOver menu action and lid-sleep badge to Keep Awake, and fix multi-user installer process scoping and `soak-test.py` process matching.
+
 ## 0.4.1 — 2026-11-01
 
 ### Changed

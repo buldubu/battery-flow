@@ -101,14 +101,17 @@ struct SystemSleepTests {
             44: [assertion("Inactive", "PreventUserIdleSystemSleep", 0)],
             45: [assertion("Other", "NoDisplaySleepAssertion")],
             46: [assertion("WindowServer", "UserIsActive")],
-            47: [assertion("Download", "PreventSystemSleep")]
+            47: [assertion("Download", "PreventSystemSleep")],
+            48: [["AssertType": "PreventUserIdleSystemSleep", "AssertLevel": 255],
+                 assertion("FallbackApp", "PreventUserIdleSystemSleep")]
         ]
         let requests = SleepRequest.requests(in: data, excluding: nil).sorted { $0.pid < $1.pid }
         #expect(requests == [
             SleepRequest(pid: 41, processName: "caffeinate", scope: .both),
             SleepRequest(pid: 42, processName: "Video Player", scope: .mac),
             SleepRequest(pid: 45, processName: "Other", scope: .display),
-            SleepRequest(pid: 47, processName: "Download", scope: .adapter)
+            SleepRequest(pid: 47, processName: "Download", scope: .adapter),
+            SleepRequest(pid: 48, processName: "FallbackApp", scope: .mac)
         ])
         #expect(!SleepRequest.requests(in: data, excluding: 41).contains { $0.pid == 41 })
     }

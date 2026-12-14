@@ -139,6 +139,8 @@ struct PowerSnapshot: Equatable, Sendable {
     func stale(message: String) -> Self {
         var copy = self
         copy.isStale = true
+        copy.isConnecting = false
+        copy.isAwaitingPowerData = false
         copy.energy = nil
         copy.state = .unavailable
         copy.adapter = .unavailable
@@ -213,6 +215,7 @@ enum PowerMath {
             battery = .unavailable
             system = .unavailable
         }
+        let hasPower = adapter.watts != nil || battery.watts != nil || system.watts != nil
         return PowerSnapshot(
             timestamp: raw.timestamp,
             state: classify(externalConnected: raw.externalConnected, isCharging: raw.isCharging,
@@ -230,7 +233,7 @@ enum PowerMath {
             errorMessage: chargingConflict ? "macOS reports charging, but power readings disagree. Waiting for consistent power data."
                 : (quality == .inconsistent ? "Power readings disagree. Waiting for a consistent sample."
                 : (raw.externalConnected == nil ? "Power source information is unavailable." : nil)),
-            powerUpdatedAt: raw.timestamp
+            powerUpdatedAt: hasPower ? raw.timestamp : nil
         )
     }
 
