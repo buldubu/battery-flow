@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import IOKit
 import IOKit.ps
 
 @MainActor
@@ -90,6 +91,7 @@ final class PowerMonitor: ObservableObject {
         suspended = asleep
         if asleep {
             powerFreshness.invalidate()
+            powerPresentation.reset()
             pollingTask?.cancel()
             eventTask?.cancel()
             eventTask = nil
@@ -146,6 +148,7 @@ final class PowerMonitor: ObservableObject {
                 await history.record(next)
             } catch {
                 if !Task.isCancelled {
+                    powerPresentation.reset()
                     snapshot = snapshot.stale(message: error.localizedDescription)
                     // Persistence retries and retention also continue during telemetry failure.
                     await history.retry()
@@ -157,7 +160,10 @@ final class PowerMonitor: ObservableObject {
 
     func refreshHealth(force: Bool = false) {
         guard !isRefreshingHealth else { return }
-        guard force || healthAttempt.map({ clock.now.timeIntervalSince($0) >= 3600 }) ?? true else { return }
+        guard force || healthAttempt.map({
+            let elapsed = clock.now.timeIntervalSince($0)
+            return elapsed < 0 || elapsed >= 3600
+        }) ?? true else { return }
         healthAttempt = clock.now
         isRefreshingHealth = true
         let healthReader = self.healthReader
@@ -211,11 +217,6 @@ final class PowerMonitor: ObservableObject {
             return min(normal, fast)
         }
         if let deadline = transitionUntil, clock.now < deadline { return min(normal, fast) }
-        // Charge Limit can start charging without changing the connected power source
-        // or delivering the public source notification. Avoid another 30-second delay.
-        if snapshot.externalConnected == true && snapshot.isCharging != true {
-            return min(normal, isLowPowerMode ? 4 : 2)
-        }
         return normal
     }
 
@@ -250,62 +251,127 @@ final class PowerMonitor: ObservableObject {
 
 @MainActor
 final class PowerEvents {
-    static let chargingIconographyNotification = "com.apple.system.powersources.chargingiconography"
-    private static let immediateNotificationNames = [
+    nonisolated static let chargingIconographyNotification = "com.apple.system.powersources.chargingiconography"
+    nonisolated private static let immediateNotificationNames = [
         kIOPSNotifyPowerSource,
         chargingIconographyNotification
     ]
-    private var source: CFRunLoopSource?
-    private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
-    private let onPowerChange: @MainActor () -> Void
-    private let onBatteryUpdate: @MainActor () -> Void
-    private let powerNotificationCenter: CFNotificationCenter
-    private var stopped = false
+
+    private final class State: @unchecked Sendable {
+        let lock = NSLock()
+        let onPowerChange: @MainActor () -> Void
+        let onBatteryUpdate: @MainActor () -> Void
+        let powerNotificationCenter: CFNotificationCenter
+        var source: CFRunLoopSource?
+        var interestPort: IONotificationPortRef?
+        var interestNotification: io_object_t = IO_OBJECT_NULL
+        var tokens: [(NotificationCenter, NSObjectProtocol)] = []
+        var stopped = false
+
+        init(onPowerChange: @escaping @MainActor () -> Void, onBatteryUpdate: @escaping @MainActor () -> Void,
+             powerNotificationCenter: CFNotificationCenter) {
+            self.onPowerChange = onPowerChange
+            self.onBatteryUpdate = onBatteryUpdate
+            self.powerNotificationCenter = powerNotificationCenter
+        }
+
+        var isStopped: Bool { lock.withLock { stopped } }
+
+        func stop() {
+            let (source, port, notification, tokens) = lock.withLock {
+                () -> (CFRunLoopSource?, IONotificationPortRef?, io_object_t, [(NotificationCenter, NSObjectProtocol)]) in
+                guard !stopped else { return (nil, nil, IO_OBJECT_NULL, []) }
+                stopped = true
+                let result = (self.source, self.interestPort, self.interestNotification, self.tokens)
+                self.source = nil
+                self.interestPort = nil
+                self.interestNotification = IO_OBJECT_NULL
+                self.tokens = []
+                return result
+            }
+            for name in PowerEvents.immediateNotificationNames {
+                CFNotificationCenterRemoveObserver(powerNotificationCenter, Unmanaged.passUnretained(self).toOpaque(),
+                    CFNotificationName(name as CFString), nil)
+            }
+            if let source { CFRunLoopSourceInvalidate(source) }
+            if notification != IO_OBJECT_NULL { IOObjectRelease(notification) }
+            if let port { IONotificationPortDestroy(port) }
+            for (center, token) in tokens { center.removeObserver(token) }
+        }
+    }
+
+    private let state: State
 
     init(onPowerChange: @escaping @MainActor () -> Void, onBatteryUpdate: @escaping @MainActor () -> Void, onModeChange: @escaping @MainActor () -> Void,
          onSleep: @escaping @MainActor () -> Void, onWake: @escaping @MainActor () -> Void,
          powerNotificationCenter: CFNotificationCenter = CFNotificationCenterGetDarwinNotifyCenter()) {
-        self.onPowerChange = onPowerChange
-        self.onBatteryUpdate = onBatteryUpdate
-        self.powerNotificationCenter = powerNotificationCenter
+        let state = State(onPowerChange: onPowerChange, onBatteryUpdate: onBatteryUpdate,
+                          powerNotificationCenter: powerNotificationCenter)
+        self.state = state
+        let context = Unmanaged.passUnretained(state).toOpaque()
         for name in Self.immediateNotificationNames {
-            CFNotificationCenterAddObserver(powerNotificationCenter, Unmanaged.passUnretained(self).toOpaque(), { _, context, _, _, _ in
+            CFNotificationCenterAddObserver(powerNotificationCenter, context, { _, context, _, _, _ in
                 guard let context else { return }
-                let observer = Unmanaged<PowerEvents>.fromOpaque(context).takeUnretainedValue()
+                let state = Unmanaged<State>.fromOpaque(context).takeUnretainedValue()
+                guard !state.isStopped else { return }
                 Task { @MainActor in
-                    guard !observer.stopped else { return }
-                    observer.onPowerChange()
+                    guard !state.isStopped else { return }
+                    state.onPowerChange()
                 }
             }, name as CFString, nil, .deliverImmediately)
         }
-        source = IOPSNotificationCreateRunLoopSource({ context in
+        state.source = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
-            let observer = Unmanaged<PowerEvents>.fromOpaque(context).takeUnretainedValue()
+            let state = Unmanaged<State>.fromOpaque(context).takeUnretainedValue()
+            guard !state.isStopped else { return }
             Task { @MainActor in
-                guard !observer.stopped else { return }
-                observer.onBatteryUpdate()
+                guard !state.isStopped else { return }
+                state.onBatteryUpdate()
             }
-        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
-        if let source { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+        }, context)?.takeRetainedValue()
+        if let source = state.source { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+        // Observe AppleSmartBattery property updates directly so Charge Limit transitions
+        // wake refreshes immediately without continuous 2-second hidden polling.
+        if let port = IONotificationPortCreate(kIOMainPortDefault) {
+            let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+            if service != IO_OBJECT_NULL {
+                defer { IOObjectRelease(service) }
+                var notification: io_object_t = IO_OBJECT_NULL
+                let result = IOServiceAddInterestNotification(port, service, kIOGeneralInterest, { context, _, _, _ in
+                    guard let context else { return }
+                    let state = Unmanaged<State>.fromOpaque(context).takeUnretainedValue()
+                    guard !state.isStopped else { return }
+                    Task { @MainActor in
+                        guard !state.isStopped else { return }
+                        state.onBatteryUpdate()
+                    }
+                }, context, &notification)
+                if result == KERN_SUCCESS {
+                    state.interestPort = port
+                    state.interestNotification = notification
+                    let runLoopSource = IONotificationPortGetRunLoopSource(port).takeUnretainedValue()
+                    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+                } else {
+                    IONotificationPortDestroy(port)
+                }
+            } else {
+                IONotificationPortDestroy(port)
+            }
+        }
         observe(.default, name: .NSProcessInfoPowerStateDidChange, action: onModeChange)
         observe(NSWorkspace.shared.notificationCenter, name: NSWorkspace.willSleepNotification, action: onSleep)
         observe(NSWorkspace.shared.notificationCenter, name: NSWorkspace.didWakeNotification, action: onWake)
     }
+    deinit { state.stop() }
     private func observe(_ center: NotificationCenter, name: Notification.Name, action: @escaping @MainActor () -> Void) {
-        let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
-            Task { @MainActor in action() }
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak state] _ in
+            guard let state, !state.isStopped else { return }
+            Task { @MainActor in
+                guard !state.isStopped else { return }
+                action()
+            }
         }
-        tokens.append((center, token))
+        state.tokens.append((center, token))
     }
-    func stop() {
-        stopped = true
-        for name in Self.immediateNotificationNames {
-            CFNotificationCenterRemoveObserver(powerNotificationCenter, Unmanaged.passUnretained(self).toOpaque(),
-                CFNotificationName(name as CFString), nil)
-        }
-        if let source { CFRunLoopSourceInvalidate(source) }
-        source = nil
-        for (center, token) in tokens { center.removeObserver(token) }
-        tokens = []
-    }
+    func stop() { state.stop() }
 }

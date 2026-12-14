@@ -133,7 +133,7 @@ struct SleepRequest: Equatable, Sendable {
     static func requests(in byPID: [Int32: [[String: Any]]], excluding sessionPID: Int32?) -> [SleepRequest] {
         byPID.compactMap { pid, rows in
             guard pid != sessionPID, pid != ProcessInfo.processInfo.processIdentifier else { return nil }
-            let name = rows.first?["Process Name"] as? String
+            let name = rows.compactMap { $0["Process Name"] as? String }.first { !$0.isEmpty }
             // The power manager holds its own assertion while the screen is lit.
             guard name != "powerd" else { return nil }
             let types = Set(rows.compactMap { row -> String? in

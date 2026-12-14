@@ -7,6 +7,7 @@ final class AwakeMenu: NSObject {
     private let systemSleep = SystemSleep()
     private var showingMenu = false
     private var changingSleep = false
+    private var lidSleepDisabled = false
 
     init(preferences: AppPreferences) {
         session = AwakeSession(preferences: preferences)
@@ -15,30 +16,73 @@ final class AwakeMenu: NSObject {
         item.button?.target = self
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.setAccessibilityCustomActions([
+            NSAccessibilityCustomAction(name: "Show Keep Awake Options") { [weak self] in
+                self?.showMenu()
+                return true
+            }
+        ])
         session.onUnexpectedExit = { [weak self] in
             self?.updateIcon()
             self?.showError("Keep Awake ended unexpectedly.")
         }
         updateIcon()
-        if CommandLine.arguments.contains("--keep-awake") { toggleSession() }
+        Task { @MainActor [weak self] in await self?.refreshLidSleepStatus() }
+        if CommandLine.arguments.contains("--keep-awake") {
+            Task { @MainActor [weak self] in self?.toggleSession() }
+        }
     }
 
     func stop() { session.stop() }
 
+    private func refreshLidSleepStatus() async {
+        if let disabled = await systemSleep.disabled() {
+            lidSleepDisabled = disabled
+            updateIcon()
+        }
+    }
+
     private func updateIcon() {
         guard let button = item.button else { return }
         let active = session.isActive
-        let label = "Battery Flow Keep Awake, \(active ? "on" : "off")"
-        let help = "Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
-        button.image = NSImage(systemSymbolName: active ? "cup.and.saucer.fill" : "cup.and.saucer",
-                               accessibilityDescription: label)
-        button.image?.isTemplate = true
+        let lidNote = lidSleepDisabled ? ", lid sleep disabled system-wide" : ""
+        let label = "Battery Flow Keep Awake, \(active ? "on" : "off")\(lidNote)"
+        let help = lidSleepDisabled
+            ? "System sleep is disabled even with the lid closed. Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
+            : "Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
+        let symbolName = active ? "cup.and.saucer.fill" : "cup.and.saucer"
+        if lidSleepDisabled {
+            button.image = Self.badgedCupImage(symbolName: symbolName, accessibilityDescription: label)
+        } else {
+            button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: label)
+            button.image?.isTemplate = true
+        }
         button.toolTip = "\(label)\n\(help)"
         button.setAccessibilityLabel(label)
         button.setAccessibilityHelp(help)
     }
 
+    private static func badgedCupImage(symbolName: String, accessibilityDescription: String) -> NSImage {
+        let size = NSSize(width: 22, height: 18)
+        let image = NSImage(size: size, flipped: false) { bounds in
+            if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) {
+                let scale = min(18 / symbol.size.width, bounds.height / symbol.size.height)
+                let drawSize = NSSize(width: symbol.size.width * scale, height: symbol.size.height * scale)
+                symbol.draw(in: NSRect(x: (18 - drawSize.width) / 2, y: (bounds.height - drawSize.height) / 2,
+                                       width: drawSize.width, height: drawSize.height))
+            }
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 17, y: 12, width: 4.5, height: 4.5)).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = accessibilityDescription
+        return image
+    }
+
     @objc private func clicked() {
+        guard !showingMenu else { return }
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             showMenu()
@@ -70,7 +114,12 @@ final class AwakeMenu: NSObject {
             }
             async let disabled = systemSleep.disabled()
             async let external = SleepRequest.current(excluding: session.pid)
-            let menu = await makeMenu(disabled: disabled, external: external)
+            let resolvedDisabled = await disabled
+            if let resolvedDisabled, resolvedDisabled != lidSleepDisabled {
+                lidSleepDisabled = resolvedDisabled
+                updateIcon()
+            }
+            let menu = makeMenu(disabled: resolvedDisabled, external: await external)
             let y = button.isFlipped ? button.bounds.maxY + 4 : button.bounds.minY - 4
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
         }
@@ -143,9 +192,15 @@ final class AwakeMenu: NSObject {
         changingSleep = true
         Task {
             defer { changingSleep = false }
-            do { try await systemSleep.setDisabled(disabled) }
-            catch is CancellationError { return }
-            catch { showError(error.localizedDescription) }
+            do {
+                try await systemSleep.setDisabled(disabled)
+                lidSleepDisabled = disabled
+                updateIcon()
+            } catch is CancellationError { return }
+            catch {
+                await refreshLidSleepStatus()
+                showError(error.localizedDescription)
+            }
         }
     }
 

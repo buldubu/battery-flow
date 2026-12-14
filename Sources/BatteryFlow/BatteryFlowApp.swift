@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     let history: HistoryStore
     let loginController: LaunchAtLoginController
     let awakeMenu: AwakeMenu
+    let exporter = HistoryExportController()
     let lidPermissions = LidPermissions()
     lazy var settings = SettingsWindowController(model: self)
 
@@ -29,7 +30,7 @@ struct BatteryFlowApp: App {
     var body: some Scene {
         MenuBarExtra {
             PowerFlowView(monitor: model.monitor, preferences: model.preferences, history: model.history,
-                          openSettings: { model.settings.show() })
+                          exporter: model.exporter, openSettings: { model.settings.show() })
         } label: {
             BatteryMenuLabel(monitor: model.monitor, preferences: model.preferences)
         }

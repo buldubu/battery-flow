@@ -106,6 +106,7 @@ final class AppModel: ObservableObject {
     let monitor: PowerMonitor
     let history: HistoryStore
     let loginController: LaunchAtLoginController
+    let exporter = HistoryExportController()
     // No permission checks or privileged changes in the review app.
     let lidPermissions = LidPermissions(uid: 0)
     lazy var settings = SettingsWindowController(model: self)
@@ -178,7 +179,7 @@ struct BatteryFlowUIReviewApp: App {
                 .frame(width: 520)
                 Divider()
                 PowerFlowView(monitor: model.monitor, preferences: model.preferences, history: model.history,
-                    openSettings: { model.settings.show() })
+                    exporter: model.exporter, openSettings: { model.settings.show() })
             }
             .preferredColorScheme(model.preferences.appearance.colorScheme)
             .onChange(of: model.scenario) { value in Task { await model.select(value) } }

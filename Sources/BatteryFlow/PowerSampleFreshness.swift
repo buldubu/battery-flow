@@ -69,6 +69,13 @@ struct PowerPresentation {
     private var previousConnection: Bool?
     private var connectionDeadline: Date?
 
+    mutating func reset() {
+        lastStableByConnection = [:]
+        lastStableWithoutConnection = nil
+        previousConnection = nil
+        connectionDeadline = nil
+    }
+
     mutating func present(_ observation: PowerSnapshot) -> PowerSnapshot {
         var observation = observation
         if observation.externalConnected == true && previousConnection == false {

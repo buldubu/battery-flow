@@ -5,12 +5,20 @@ struct PowerFlowView: View {
     @ObservedObject var monitor: PowerMonitor
     @ObservedObject var preferences: AppPreferences
     @ObservedObject var history: HistoryStore
+    @ObservedObject var exporter: HistoryExportController
     var openSettings: () -> Void
     @State private var historyExpanded = false
     @State private var panelVisible = false
+    @State private var screenHeight: CGFloat = 850
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var availableHeight: CGFloat { max(400, (NSScreen.main?.visibleFrame.height ?? 850) - 55) }
+    private var availableHeight: CGFloat { max(400, screenHeight - 55) }
+
+    private static func activeScreenHeight() -> CGFloat {
+        let pointer = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        return screen?.visibleFrame.height ?? 850
+    }
 
     var body: some View {
         ScrollView {
@@ -43,7 +51,7 @@ struct PowerFlowView: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(historyExpanded ? "Expanded" : "Collapsed")
                 if historyExpanded {
-                    HistoryChartView(store: history, preferences: preferences)
+                    HistoryChartView(store: history, preferences: preferences, exporter: exporter)
                 }
                 if let error = monitor.snapshot.errorMessage {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -75,7 +83,11 @@ struct PowerFlowView: View {
         .frame(width: 520, height: min(historyExpanded ? 810 : 580, availableHeight))
         .font(AppTypography.body)
         .preferredColorScheme(preferences.appearance.colorScheme)
-        .onAppear { panelVisible = true; monitor.setPanelVisible(true) }
+        .onAppear {
+            screenHeight = Self.activeScreenHeight()
+            panelVisible = true
+            monitor.setPanelVisible(true)
+        }
         .onDisappear { panelVisible = false; monitor.setPanelVisible(false); historyExpanded = false }
     }
 

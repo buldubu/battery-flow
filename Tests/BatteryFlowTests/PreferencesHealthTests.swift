@@ -135,4 +135,17 @@ struct PreferencesHealthTests {
             try await BoundedCommand.run(executable: "/usr/bin/false", arguments: [], timeout: 1)
         }
     }
+
+    @Test func boundedCommandHonorsTaskCancellation() async {
+        let start = Date()
+        let task = Task {
+            try await BoundedCommand.run(executable: "/bin/sleep", arguments: ["5"], timeout: 10)
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
 }

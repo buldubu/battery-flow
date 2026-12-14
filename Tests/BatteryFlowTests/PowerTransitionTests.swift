@@ -16,15 +16,14 @@ struct PowerTransitionTests {
         let history = HistoryStore(preferences: pref.value, files: MemoryHistoryFiles(), clock: clock)
         let monitor = PowerMonitor(history: history, reader: reader, healthReader: MockHealthReader(), clock: clock)
         monitor.setLowPowerMode(lowPower)
-        let settled = lowPower ? 4.0 : 2.0
         let fast = lowPower ? 2.0 : 1.0
         let normal = lowPower ? 60.0 : 30.0
         monitor.start(observeSystem: false)
         defer { monitor.stop() }
-        await waitFor { clock.intervals == [settled] }
+        await waitFor { clock.intervals == [normal] }
         raw.isCharging = true
         await reader.setReading(raw)
-        clock.advance(settled)
+        clock.advance(normal)
         await waitFor { monitor.snapshot.isAwaitingPowerData && clock.intervals == [fast] }
         clock.advance(45)
         await waitFor { clock.intervals == [normal] }
@@ -203,15 +202,15 @@ struct PowerTransitionTests {
         let monitor = PowerMonitor(history: history, reader: MockTelemetryReader(), healthReader: MockHealthReader(), clock: clock)
         monitor.start(observeSystem: false)
         defer { monitor.stop() }
-        await waitFor { clock.intervals == [2] }
+        await waitFor { clock.intervals == [30] }
         monitor.powerInformationChanged()
-        await waitFor { clock.intervals == [0.5, 2] }
+        await waitFor { clock.intervals == [0.5, 30] }
         clock.advance(0.5)
-        await waitFor { monitor.snapshot.timestamp == clock.now && clock.intervals == [2] }
+        await waitFor { monitor.snapshot.timestamp == clock.now && clock.intervals == [30] }
         // A source-change event in the same debounce window must still request fast polling.
         monitor.powerInformationChanged()
         monitor.powerChanged()
-        await waitFor { clock.intervals == [0.5, 2] }
+        await waitFor { clock.intervals == [0.5, 30] }
         clock.advance(0.5)
         await waitFor { monitor.snapshot.timestamp == clock.now && clock.intervals == [1] }
     }
@@ -230,13 +229,13 @@ struct PowerTransitionTests {
         let monitor = PowerMonitor(history: history, reader: reader, healthReader: MockHealthReader(), clock: clock)
         monitor.start(observeSystem: false)
         defer { monitor.stop() }
-        await waitFor { clock.intervals == [2] }
+        await waitFor { clock.intervals == [30] }
 
         // Raising a charge limit changes charging status but leaves AC connected.
         raw.isCharging = true
         await reader.setReading(raw)
         monitor.powerInformationChanged()
-        await waitFor { clock.intervals == [0.5, 2] }
+        await waitFor { clock.intervals == [0.5, 30] }
         clock.advance(0.5)
         await waitFor { monitor.snapshot.state == .charging && clock.intervals == [1] }
         #expect(monitor.snapshot.externalConnected == true)
@@ -270,6 +269,19 @@ struct PowerTransitionTests {
         CFNotificationCenterPostNotification(center, chargingName, nil, nil, true)
         for _ in 0..<100 { await Task.yield() }
         #expect(changes == 2)
+
+        // Deallocating PowerEvents without calling stop() must also unregister observers safely.
+        var deinitChanges = 0
+        var transient: PowerEvents? = PowerEvents(onPowerChange: { deinitChanges += 1 }, onBatteryUpdate: {},
+            onModeChange: {}, onSleep: {}, onWake: {}, powerNotificationCenter: center)
+        #expect(transient != nil)
+        CFNotificationCenterPostNotification(center, name, nil, nil, true)
+        await waitFor { deinitChanges == 1 }
+        transient = nil
+        #expect(transient == nil)
+        CFNotificationCenterPostNotification(center, name, nil, nil, true)
+        for _ in 0..<100 { await Task.yield() }
+        #expect(deinitChanges == 1)
     }
 
     @Test func lowPowerBurstIsBoundedAndSleepCancelsIt() async {
@@ -281,9 +293,9 @@ struct PowerTransitionTests {
         monitor.setLowPowerMode(true)
         monitor.start(observeSystem: false)
         defer { monitor.stop() }
-        await waitFor { clock.intervals == [4] }
+        await waitFor { clock.intervals == [60] }
         monitor.powerChanged()
-        await waitFor { clock.intervals == [0.5, 4] }
+        await waitFor { clock.intervals == [0.5, 60] }
         clock.advance(0.5)
         await waitFor { monitor.snapshot.timestamp == clock.now && clock.intervals == [2] }
         clock.advance(10)
@@ -293,7 +305,7 @@ struct PowerTransitionTests {
         clock.advance(0.5)
         await waitFor { monitor.snapshot.timestamp == clock.now && clock.intervals == [2] }
         clock.advance(35)
-        await waitFor { clock.intervals == [4] }
+        await waitFor { clock.intervals == [60] }
         monitor.setSleeping(true)
         await waitFor { clock.intervals.isEmpty }
         monitor.setSleeping(false)
