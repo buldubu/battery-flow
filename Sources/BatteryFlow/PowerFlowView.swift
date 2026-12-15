@@ -119,21 +119,43 @@ struct PowerFlowView: View {
                           systemImage: "bolt.circle")
                     .help("Estimated energy left in the battery, measured in watt-hours.")
             }
-            if let energy = snapshot.energy {
+            let pausedLimit = snapshot.state == .paused && !snapshot.isStale ? snapshot.chargeLimitPercent : nil
+            if snapshot.energy != nil || snapshot.chargingTimeEstimate != nil || pausedLimit != nil {
                 HStack {
-                    Label("\(ReadingFormat.wattHours(energy.fullWh)) at full charge", systemImage: "battery.100percent")
-                        .help(energy.usesLiveVoltage
-                            ? "Estimated with live battery voltage. Both energy values can vary as voltage changes."
-                            : "Estimated from the current full charge capacity and nominal battery voltage.")
+                    if let energy = snapshot.energy {
+                        Label("\(ReadingFormat.wattHours(energy.fullWh)) at full charge", systemImage: "battery.100percent")
+                            .help(energy.usesLiveVoltage
+                                ? "Estimated with live battery voltage. Both energy values can vary as voltage changes."
+                                : "Estimated from the current full charge capacity and nominal battery voltage.")
+                    }
                     Spacer()
                     if let minutes = snapshot.minutesRemaining {
                         Label("\(ReadingFormat.duration(minutes: minutes)) left at this rate", systemImage: "clock")
+                    } else if let charging = snapshot.chargingTimeEstimate {
+                        if charging.targetPercent < 100 {
+                            Label("\(ReadingFormat.duration(minutes: charging.minutes)) to \(charging.targetPercent)% limit",
+                                  systemImage: "clock")
+                                .help(chargingHelp(charging))
+                        } else {
+                            Label("\(ReadingFormat.duration(minutes: charging.minutes)) until full", systemImage: "clock")
+                                .help("Time to full charge reported by macOS.")
+                        }
+                    } else if let limit = pausedLimit {
+                        Label("\(limit)% charge limit", systemImage: "pause.circle")
+                            .help("Active macOS charging limit while connected to power.")
                     }
                 }
                 .font(AppTypography.secondary).monospacedDigit().foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
             }
         }
+    }
+    private func chargingHelp(_ estimate: ChargingTimeEstimate) -> String {
+        var text = "Estimated at the current charge rate for macOS’s active \(estimate.targetPercent)% charge limit."
+        if let full = estimate.fullChargeMinutes {
+            text += " macOS estimates \(ReadingFormat.duration(minutes: full)) to 100%."
+        }
+        return text
     }
     private var healthRow: some View {
         HStack(alignment: .top, spacing: 8) {

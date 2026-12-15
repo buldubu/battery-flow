@@ -307,6 +307,9 @@ private struct BatterySettings: View {
                     Text("Rated capacity is different from the power currently being used.")
                         .font(AppTypography.secondary).foregroundStyle(.secondary)
                 }
+                if let limit = monitor.snapshot.chargeLimitPercent, monitor.snapshot.externalConnected == true {
+                    SettingsReadout("Active charge limit", value: "\(limit)%")
+                }
                 Button("Open Battery Settings") { SystemSettings.openBattery() }
                 Text("Change the charge limit, Optimized Battery Charging, and Low Power Mode in macOS Battery settings. Available options depend on your Mac and macOS version.")
                     .font(AppTypography.secondary).foregroundStyle(.secondary)

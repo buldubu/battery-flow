@@ -8,6 +8,7 @@ Versions 0.3.0–0.3.3 were distributed as local builds.
 
 - A separate menu-bar cup starts and stops a temporary Keep Awake session with one click. Right-click to choose whether to keep the display on, see sleep requests from other apps, or control the persistent sleep override for closed-lid use.
 - The lid control requests macOS approval by default. General settings include optional passwordless access for the two sleep commands.
+- Show charging time remaining while charging—automatically using macOS’s active charge limit while plugged in (via `powerd`’s readable charging policy without `sudo`) or macOS’s time-to-full estimate otherwise, and display the active charge limit when paused or in Battery Settings.
 
 ### Changed
 
