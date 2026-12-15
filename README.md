@@ -8,13 +8,13 @@ Battery Flow displays live power, charge, remaining energy, battery health, and 
 
 - Live power flow with charging, fully charged, paused, battery-only, and adapter-plus-battery states.
 - Battery condition, maximum capacity, cycles, and the dates of health readings reported by macOS.
-- **Remaining** shows estimated energy in watt-hours (Wh) alongside the capacity at full charge. On battery power, the time estimate assumes the current load stays constant.
+- **Remaining** shows estimated energy in watt-hours (Wh) alongside the capacity at full charge. On battery power, the time estimate assumes the current load stays constant. While charging, it shows macOS’s time until full charge, or an estimate to an active macOS charge limit while connected to power.
 - Interactive power and charge history with 1-, 7-, or 30-day retention, recorded averages/peaks, and CSV export.
 - Native Settings for appearance, menu-bar percentage, animation, history, and launch at login.
 - Validated readings, visible stale-data warnings, and recovery for partially damaged history files.
 - Local operation without accounts, analytics, or network telemetry.
 
-The **Battery** reading in watts (W) shows the rate of energy transfer. For example, 17.9 Wh remaining at a steady draw of 13.5 W gives about 1 hour and 20 minutes. The estimate changes with workload and disappears when connected to power or waiting for fresh readings. Energy uses the battery gauge’s reported capacities, which can differ from the percentage macOS displays. Hover over the percentage to see the gauge reading.
+The **Battery** reading in watts (W) shows the rate of energy transfer. For example, 17.9 Wh remaining at a steady draw of 13.5 W gives about 1 hour and 20 minutes. The discharge estimate changes with workload and switches while charging to macOS’s time-to-full estimate (or an estimate to an active macOS charge limit when connected to power), disappearing when waiting for fresh readings. Energy uses the battery gauge’s reported capacities, which can differ from the percentage macOS displays. Hover over the percentage to see the gauge reading.
 
 A neutral plug appears for up to three seconds after connecting power while charging status settles. It switches immediately when macOS reports charging or a full battery.
 

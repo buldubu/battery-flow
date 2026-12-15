@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.ps
 import Testing
 @testable import BatteryFlow
 
@@ -75,5 +76,106 @@ struct BatteryEnergyTests {
         #expect(ReadingFormat.duration(minutes: 0) == "<1m")
         #expect(ReadingFormat.duration(minutes: 24) == "24m")
         #expect(ReadingFormat.duration(minutes: 60) == "1h")
+    }
+
+    @Test func chargingTimeUsesMacOSTimeToFullAndRejectsSentinels() throws {
+        let fromIOPS = BatteryTelemetryReader.decode(
+            ["ExternalConnected": true, "IsCharging": true, "AvgTimeToFull": 74,
+             "PowerTelemetryData": ["SystemPowerIn": 20000, "BatteryPower": 10000, "SystemLoad": 10000]],
+            powerSource: [kIOPSPowerSourceStateKey: kIOPSACPowerValue, kIOPSIsChargingKey: true,
+                          kIOPSTimeToFullChargeKey: 77])
+        let snapshot = PowerMath.snapshot(from: fromIOPS)
+        let estimate = try #require(snapshot.chargingTimeEstimate)
+        #expect(estimate == ChargingTimeEstimate(minutes: 77, targetPercent: 100, fullChargeMinutes: 77, isLinearEstimate: false))
+
+        // Fallback to AvgTimeToFull when IOPS omits the key, while rejecting 65535 and non-positive sentinels.
+        let fromRegistry = BatteryTelemetryReader.decode(
+            ["ExternalConnected": true, "IsCharging": true, "AvgTimeToFull": 42,
+             "PowerTelemetryData": ["SystemPowerIn": 20000, "BatteryPower": 10000, "SystemLoad": 10000]])
+        #expect(PowerMath.snapshot(from: fromRegistry).chargingTimeEstimate?.minutes == 42)
+        for sentinel in [-1, 0, 65535] {
+            let invalid = BatteryTelemetryReader.decode(
+                ["ExternalConnected": true, "IsCharging": true, "AvgTimeToFull": sentinel,
+                 "PowerTelemetryData": ["SystemPowerIn": 20000, "BatteryPower": 10000, "SystemLoad": 10000]])
+            #expect(PowerMath.snapshot(from: invalid).chargingTimeEstimate == nil)
+        }
+        // Explicit IOPS calculating (-1) must not fall back to a stale AvgTimeToFull.
+        let calculating = BatteryTelemetryReader.decode(
+            ["ExternalConnected": true, "IsCharging": true, "AvgTimeToFull": 42,
+             "PowerTelemetryData": ["SystemPowerIn": 20000, "BatteryPower": 10000, "SystemLoad": 10000]],
+            powerSource: [kIOPSPowerSourceStateKey: kIOPSACPowerValue, kIOPSIsChargingKey: true,
+                          kIOPSTimeToFullChargeKey: -1])
+        #expect(PowerMath.snapshot(from: calculating).chargingTimeEstimate == nil)
+    }
+
+    @Test func activeChargeLimitDecodesPowerdPolicyArchiveSafely() throws {
+        func policyPlist(bootUUID: String, policies: [[String: Any]]) throws -> Data {
+            let archive: [String: Any] = ["$objects": ["$null"] + policies]
+            let encodedPolicies = try PropertyListSerialization.data(fromPropertyList: archive, format: .binary, options: 0)
+            let root: [String: Any] = ["bootSessionUUID": bootUUID, "policies": encodedPolicies]
+            return try PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0)
+        }
+
+        let active = try policyPlist(bootUUID: "BOOT-1", policies: [
+            ["soclimit": 95, "terminated": false],
+            ["soclimit": 80, "terminated": false],
+            ["soclimit": 50, "terminated": true]
+        ])
+        #expect(BatteryTelemetryReader.activeChargeLimit(from: active, bootSessionUUID: "BOOT-1") == 80)
+        #expect(BatteryTelemetryReader.activeChargeLimit(from: active, bootSessionUUID: "BOOT-2") == nil)
+
+        let fullOrTerminated = try policyPlist(bootUUID: "BOOT-1", policies: [
+            ["soclimit": 100, "terminated": false],
+            ["soclimit": 80, "terminated": true]
+        ])
+        #expect(BatteryTelemetryReader.activeChargeLimit(from: fullOrTerminated, bootSessionUUID: "BOOT-1") == nil)
+        #expect(BatteryTelemetryReader.activeChargeLimit(from: Data("not a plist".utf8), bootSessionUUID: "BOOT-1") == nil)
+
+        // Charge limit only applies while connected to external power.
+        let disconnected = BatteryTelemetryReader.decode(
+            ["ExternalConnected": false, "IsCharging": false],
+            chargingPolicyData: active, bootSessionUUID: "BOOT-1")
+        #expect(disconnected.chargeLimitPercent == nil)
+        let connected = BatteryTelemetryReader.decode(
+            ["ExternalConnected": true, "IsCharging": true],
+            chargingPolicyData: active, bootSessionUUID: "BOOT-1")
+        #expect(connected.chargeLimitPercent == 80)
+    }
+
+    @Test func chargingTimeAccountsForActiveLimitAndBoundsByMacOSFullTime() throws {
+        var raw = telemetry()
+        raw.externalConnected = true
+        raw.isCharging = true
+        raw.chargePercent = 70
+        raw.capacity = BatteryCapacity(current: 2100, full: 3000)
+        raw.nominalMillivolts = 12_000 // 36 Wh full
+        raw.directAdapterPowerMilliwatts = 22_000
+        raw.directBatteryPowerMilliwatts = 12_000 // 12 W into battery
+        raw.directSystemLoadMilliwatts = 10_000
+        raw.timeToFullMinutes = 90
+        raw.chargeLimitPercent = 80
+
+        // 10% of 36 Wh = 3.6 Wh at 12 W => 18 minutes.
+        let toCap = try #require(PowerMath.snapshot(from: raw).chargingTimeEstimate)
+        #expect(toCap == ChargingTimeEstimate(minutes: 18, targetPercent: 80, fullChargeMinutes: 90, isLinearEstimate: true))
+
+        // Slow charging must not claim a longer time to the cap than macOS estimates to 100%.
+        raw.directAdapterPowerMilliwatts = 11_000
+        raw.directBatteryPowerMilliwatts = 1_000 // linear would be 216 min
+        #expect(PowerMath.snapshot(from: raw).chargingTimeEstimate?.minutes == 90)
+
+        // Charging past the cap (e.g. Charge to Full Now) falls back to macOS's 100% estimate.
+        raw.chargePercent = 85
+        let pastCap = try #require(PowerMath.snapshot(from: raw).chargingTimeEstimate)
+        #expect(pastCap == ChargingTimeEstimate(minutes: 90, targetPercent: 100, fullChargeMinutes: 90, isLinearEstimate: false))
+
+        // Stale or waiting states hide charging estimates and limits.
+        let stale = PowerMath.snapshot(from: raw).stale(message: "offline")
+        #expect(stale.timeToFullMinutes == nil)
+        #expect(stale.chargeLimitPercent == nil)
+        #expect(stale.chargingTimeEstimate == nil)
+        var waiting = PowerMath.snapshot(from: raw)
+        waiting.isAwaitingPowerData = true
+        #expect(waiting.chargingTimeEstimate == nil)
     }
 }

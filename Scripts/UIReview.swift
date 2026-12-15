@@ -32,9 +32,12 @@ actor ReviewTelemetryReader: TelemetryReading {
         switch scenario {
         case .charging:
             raw.isCharging = true
+            raw.timeToFullMinutes = 77
             raw.directAdapterPowerMilliwatts = 30000
             raw.directBatteryPowerMilliwatts = 10000
             raw.directSystemLoadMilliwatts = 20000
+        case .paused:
+            raw.chargeLimitPercent = 80
         case .charged: raw.isFullyCharged = true; raw.chargePercent = 100; raw.capacity = BatteryCapacity(current: 3000, full: 3000)
         case .supplementing:
             raw.directAdapterPowerMilliwatts = 15000

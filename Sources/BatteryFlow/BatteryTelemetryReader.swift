@@ -28,20 +28,37 @@ actor BatteryTelemetryReader: TelemetryReading {
         guard let properties = unmanaged?.takeRetainedValue() as? [String: Any] else {
             throw BatteryTelemetryError.invalidProperties
         }
-        return Self.decode(properties, powerSource: Self.powerSourceDescription() ?? [:], model: Self.model)
+        let powerSource = Self.powerSourceDescription() ?? [:]
+        let policyData = Self.isExternallyConnected(properties, powerSource: powerSource) == true
+            ? try? Data(contentsOf: Self.chargingPolicyURL) : nil
+        return Self.decode(properties, powerSource: powerSource, model: Self.model,
+                           chargingPolicyData: policyData, bootSessionUUID: Self.bootSessionUUID)
     }
 
-    private static let model: String? = {
+    private static let chargingPolicyURL = URL(fileURLWithPath: "/Library/Preferences/com.apple.powerd.charging.plist")
+
+    private static let model: String? = sysctlString("hw.model")
+    private static let bootSessionUUID: String? = sysctlString("kern.bootsessionuuid")
+
+    private static func sysctlString(_ name: String) -> String? {
         var size = 0
-        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
         var bytes = [UInt8](repeating: 0, count: size)
-        guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else { return nil }
-        return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-    }()
+        guard sysctlbyname(name, &bytes, &size, nil, 0) == 0 else { return nil }
+        let value = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        return value.isEmpty ? nil : value
+    }
+
+    private static func isExternallyConnected(_ properties: [String: Any], powerSource: [String: Any]) -> Bool? {
+        let sourceState = powerSource[kIOPSPowerSourceStateKey] as? String
+        return sourceState == kIOPSACPowerValue ? true
+            : (sourceState == kIOPSBatteryPowerValue ? false : boolean(properties["ExternalConnected"]))
+    }
 
     // Pure decoding also allows missing-key and sentinel fixtures without touching hardware.
     static func decode(_ properties: [String: Any], powerSource: [String: Any] = [:],
-                       model: String? = nil) -> RawPowerTelemetry {
+                       model: String? = nil, chargingPolicyData: Data? = nil,
+                       bootSessionUUID: String? = nil) -> RawPowerTelemetry {
         let battery = properties["BatteryData"] as? [String: Any] ?? [:]
         func pair(_ data: [String: Any], _ current: String, _ full: String) -> BatteryCapacity? {
             BatteryCapacity(current: signedInteger(data[current]), full: signedInteger(data[full]))
@@ -59,9 +76,13 @@ actor BatteryTelemetryReader: TelemetryReading {
         let ratedMillivolts: Int64? = model == "MacBookAir10,1" && design == 4382 ? 11_390 : nil
         let adapter = properties["AdapterDetails"] as? [String: Any] ?? [:]
         let telemetry = properties["PowerTelemetryData"] as? [String: Any] ?? [:]
-        let sourceState = powerSource[kIOPSPowerSourceStateKey] as? String
-        let connected: Bool? = sourceState == kIOPSACPowerValue ? true
-            : (sourceState == kIOPSBatteryPowerValue ? false : boolean(properties["ExternalConnected"]))
+        let connected = isExternallyConnected(properties, powerSource: powerSource)
+        let rawTimeToFull = powerSource[kIOPSTimeToFullChargeKey] != nil
+            ? integer(powerSource[kIOPSTimeToFullChargeKey])
+            : integer(properties["AvgTimeToFull"])
+        let timeToFull = rawTimeToFull.flatMap { (1...14_400).contains($0) ? $0 : nil }
+        let chargeLimit = connected == true
+            ? chargingPolicyData.flatMap { activeChargeLimit(from: $0, bootSessionUUID: bootSessionUUID) } : nil
         return RawPowerTelemetry(
             chargePercent: integer(powerSource[kIOPSCurrentCapacityKey] ?? properties["CurrentCapacity"]),
             capacity: capacity,
@@ -70,6 +91,8 @@ actor BatteryTelemetryReader: TelemetryReading {
             externalConnected: connected,
             isCharging: boolean(powerSource[kIOPSIsChargingKey] ?? properties["IsCharging"]),
             isFullyCharged: boolean(properties["FullyCharged"]),
+            timeToFullMinutes: timeToFull,
+            chargeLimitPercent: chargeLimit,
             voltageMillivolts: signedInteger(properties["Voltage"]),
             amperageMilliamps: signedInteger(properties["Amperage"]),
             adapterRatingWatts: signedInteger(adapter["Watts"]),
@@ -85,6 +108,26 @@ actor BatteryTelemetryReader: TelemetryReading {
             systemLoadSampleCounter: signedInteger(telemetry["SystemLoadAccumulatorCount"]).flatMap { $0 >= 0 ? $0 : nil },
             registryExternalConnected: boolean(properties["ExternalConnected"])
         )
+    }
+
+    /// Parses macOS powerd's world-readable charging policy archive without unarchiving private classes.
+    static func activeChargeLimit(from data: Data, bootSessionUUID: String? = nil) -> Int? {
+        guard let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        if let expected = bootSessionUUID, let stored = root["bootSessionUUID"] as? String, stored != expected {
+            return nil
+        }
+        guard let policiesData = root["policies"] as? Data,
+              let archive = try? PropertyListSerialization.propertyList(from: policiesData, format: nil) as? [String: Any],
+              let objects = archive["$objects"] as? [Any] else { return nil }
+        let limits = objects.compactMap { item -> Int? in
+            guard let policy = item as? [String: Any],
+                  let limit = integer(policy["soclimit"]), (1...99).contains(limit) else { return nil }
+            if boolean(policy["terminated"]) == true { return nil }
+            return limit
+        }
+        return limits.min()
     }
 
     private static func powerSourceDescription() -> [String: Any]? {

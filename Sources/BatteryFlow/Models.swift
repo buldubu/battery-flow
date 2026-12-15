@@ -87,6 +87,13 @@ struct BatteryEnergy: Equatable, Sendable {
     }
 }
 
+struct ChargingTimeEstimate: Equatable, Sendable {
+    let minutes: Int
+    let targetPercent: Int
+    let fullChargeMinutes: Int?
+    let isLinearEstimate: Bool
+}
+
 struct PowerSnapshot: Equatable, Sendable {
     var timestamp: Date?
     var state: PowerState = .unavailable
@@ -97,6 +104,8 @@ struct PowerSnapshot: Equatable, Sendable {
     var externalConnected: Bool?
     var isCharging: Bool?
     var isFullyCharged: Bool?
+    var timeToFullMinutes: Int?
+    var chargeLimitPercent: Int?
     var adapterRatingWatts: Double?
     var adapter: PowerReading = .unavailable
     var battery: PowerReading = .unavailable
@@ -120,6 +129,21 @@ struct PowerSnapshot: Equatable, Sendable {
               let watts = batteryPowerWatts, watts < -0.2, let energy else { return nil }
         return Int((energy.remainingWh / -watts * 60).rounded())
     }
+    var chargingTimeEstimate: ChargingTimeEstimate? {
+        guard state == .charging, !isStale, !isAwaitingPowerData, quality != .inconsistent else { return nil }
+        if let limit = chargeLimitPercent, (1...99).contains(limit),
+           let percent = chargePercent, percent < limit,
+           let watts = batteryPowerWatts, watts > 0.2, let energy {
+            let whNeeded = energy.fullWh * Double(limit - percent) / 100.0
+            let linearMinutes = max(1, Int((whNeeded / watts * 60).rounded()))
+            let minutes = timeToFullMinutes.map { min(linearMinutes, $0) } ?? linearMinutes
+            return ChargingTimeEstimate(minutes: minutes, targetPercent: limit,
+                                        fullChargeMinutes: timeToFullMinutes, isLinearEstimate: true)
+        }
+        guard let fullMinutes = timeToFullMinutes, (1...14_400).contains(fullMinutes) else { return nil }
+        return ChargingTimeEstimate(minutes: fullMinutes, targetPercent: 100,
+                                    fullChargeMinutes: fullMinutes, isLinearEstimate: false)
+    }
     var canAnimate: Bool {
         guard !isStale, !isConnecting, !isAwaitingPowerData, state != .unavailable, quality != .inconsistent else { return false }
         return abs(battery.watts ?? 0) > 0.2 || ((adapter.watts ?? 0) > 0.05 && (system.watts ?? 0) > 0.05)
@@ -142,6 +166,8 @@ struct PowerSnapshot: Equatable, Sendable {
         copy.isConnecting = false
         copy.isAwaitingPowerData = false
         copy.energy = nil
+        copy.timeToFullMinutes = nil
+        copy.chargeLimitPercent = nil
         copy.state = .unavailable
         copy.adapter = .unavailable
         copy.battery = .unavailable
@@ -162,6 +188,8 @@ struct RawPowerTelemetry: Sendable {
     var externalConnected: Bool?
     var isCharging: Bool?
     var isFullyCharged: Bool?
+    var timeToFullMinutes: Int?
+    var chargeLimitPercent: Int?
     var voltageMillivolts: Int64?
     var amperageMilliamps: Int64?
     var adapterRatingWatts: Int64?
@@ -228,6 +256,9 @@ enum PowerMath {
             },
             cycleCount: raw.cycleCount.flatMap { (0...100_000).contains($0) ? $0 : nil },
             externalConnected: raw.externalConnected, isCharging: raw.isCharging, isFullyCharged: raw.isFullyCharged,
+            timeToFullMinutes: raw.timeToFullMinutes.flatMap { (1...14_400).contains($0) ? $0 : nil },
+            chargeLimitPercent: raw.externalConnected == true
+                ? raw.chargeLimitPercent.flatMap { (1...99).contains($0) ? $0 : nil } : nil,
             adapterRatingWatts: raw.adapterRatingWatts.flatMap { valid(Double($0), in: 1...500) },
             adapter: adapter, battery: battery, system: system, quality: quality,
             errorMessage: chargingConflict ? "macOS reports charging, but power readings disagree. Waiting for consistent power data."
