@@ -124,6 +124,9 @@ enum BoundedCommand {
         private let process = Process()
         private let output = Pipe()
         private var watchdog: DispatchWorkItem?
+        private var stdoutData = Data()
+        private var exitStatus: Int32?
+        private var didFinishReading = false
         private var timedOut = false
         private var cancelled = false
         private var finished = false
@@ -142,9 +145,22 @@ enum BoundedCommand {
                 resume(with: .failure(CancellationError()))
                 return
             }
+
+            // Register terminationHandler before run(); never call Process.waitUntilExit()
+            // across threads because NSConcreteTask's CFRunLoop wait can deadlock if the child exits early.
+            process.terminationHandler = { [self] finishedProcess in
+                let status = finishedProcess.terminationStatus
+                let ready = lock.withLock { () -> Bool in
+                    exitStatus = status
+                    return didFinishReading
+                }
+                if ready { complete() }
+            }
+
             do {
                 try process.run()
             } catch {
+                process.terminationHandler = nil
                 try? output.fileHandleForReading.close()
                 resume(with: .failure(error))
                 return
@@ -158,25 +174,16 @@ enum BoundedCommand {
             DispatchQueue.global(qos: .utility).asyncAfter(
                 deadline: .now() + max(0.01, timeout - grace), execute: watchdog)
 
-            // Block on a GCD utility thread rather than Swift's cooperative thread pool.
+            // Drain stdout on a GCD utility thread rather than Swift's cooperative thread pool.
             DispatchQueue.global(qos: .utility).async { [self] in
-                defer { try? output.fileHandleForReading.close() }
                 let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
-                process.waitUntilExit()
-                let (wasCancelled, wasTimedOut) = lock.withLock {
-                    self.watchdog?.cancel()
-                    self.watchdog = nil
-                    return (cancelled, timedOut)
+                try? output.fileHandleForReading.close()
+                let ready = lock.withLock { () -> Bool in
+                    stdoutData = data
+                    didFinishReading = true
+                    return exitStatus != nil
                 }
-                if wasCancelled {
-                    resume(with: .failure(CancellationError()))
-                } else if wasTimedOut {
-                    resume(with: .failure(BoundedCommandError.timedOut))
-                } else if process.terminationStatus == 0 {
-                    resume(with: .success(data))
-                } else {
-                    resume(with: .failure(BoundedCommandError.failed(process.terminationStatus)))
-                }
+                if ready { complete() }
             }
         }
 
@@ -200,18 +207,36 @@ enum BoundedCommand {
                 if isTimeout { timedOut = true }
                 return true
             }
-            guard shouldKill, process.isRunning else { return }
-            process.terminate()
-            Thread.sleep(forTimeInterval: grace)
-            if lock.withLock({ !finished }) && process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
+            guard shouldKill else { return }
+            if process.isRunning {
+                process.terminate()
+                Thread.sleep(forTimeInterval: grace)
+                if lock.withLock({ !finished }) && process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                }
             }
+            // Always resume on timeout/cancellation even if a grandchild holds stdout open.
+            resume(with: .failure(isTimeout ? BoundedCommandError.timedOut : CancellationError()))
+        }
+
+        private func complete() {
+            let result: Result<Data, any Error> = lock.withLock {
+                self.watchdog?.cancel()
+                self.watchdog = nil
+                if cancelled { return .failure(CancellationError()) }
+                if timedOut { return .failure(BoundedCommandError.timedOut) }
+                if exitStatus == 0 { return .success(stdoutData) }
+                return .failure(BoundedCommandError.failed(exitStatus ?? -1))
+            }
+            resume(with: result)
         }
 
         private func resume(with result: Result<Data, any Error>) {
             let continuation = lock.withLock { () -> CheckedContinuation<Data, any Error>? in
                 guard !finished else { return nil }
                 finished = true
+                self.watchdog?.cancel()
+                self.watchdog = nil
                 let pending = self.continuation
                 self.continuation = nil
                 return pending
