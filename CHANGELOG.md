@@ -22,7 +22,7 @@ Versions 0.3.0–0.3.3 were distributed as local builds.
 - Preserve continuous series and the 600-point bucketing limit for partial power telemetry, render isolated single-sample chart segments with points, and include dates on cross-midnight bucket spans.
 - Reset presentation caching and smoothing across sleep/wake cycles and telemetry read failures, clear stale transition flags, and omit power timestamps when all power channels are unavailable.
 - Observe `AppleSmartBattery` interest notifications directly so settled connected hidden polling returns to 30/60 seconds, and unregister `PowerEvents` observers safely on `deinit`.
-- Run `BoundedCommand` off Swift's cooperative thread pool with full `Task` cancellation support and a dedicated error type.
+- Run `BoundedCommand` off Swift's cooperative thread pool with `terminationHandler` (avoiding cross-thread `waitUntilExit` deadlocks), full `Task` cancellation support, and a dedicated error type.
 - Keep CSV export state alive across popover dismissal by hoisting `HistoryExportController` onto `AppModel`.
 - Avoid background `sudo -l` checks while Settings is closed, verify regular non-symlink rule files and active grants for lid permissions, and harden removal cleanup.
 - Deduplicate history recovery backups across repeated write failures, eliminate sub-second recording drift gaps and backward clock stalls, and track history mutations by data revision instead of scanning on the main actor.

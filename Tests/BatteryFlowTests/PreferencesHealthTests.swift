@@ -148,4 +148,29 @@ struct PreferencesHealthTests {
         }
         #expect(Date().timeIntervalSince(start) < 2)
     }
+
+    @Test func boundedCommandCompletesFastConcurrentCommandsWithoutDeadlock() async throws {
+        try await withThrowingTaskGroup(of: String.self) { group in
+            for index in 0..<40 {
+                group.addTask {
+                    let data = try await BoundedCommand.run(
+                        executable: "/bin/echo", arguments: ["sample-\(index)"], timeout: 5)
+                    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            var outputs = Set<String>()
+            for try await output in group { outputs.insert(output) }
+            #expect(outputs.count == 40)
+            #expect(outputs.contains("sample-0") && outputs.contains("sample-39"))
+        }
+    }
+
+    @Test func boundedCommandTimesOutEvenIfGrandchildHoldsStdoutOpen() async {
+        let start = Date()
+        await #expect(throws: BoundedCommandError.timedOut) {
+            _ = try await BoundedCommand.run(
+                executable: "/bin/sh", arguments: ["-c", "/bin/sleep 2 & exit 0"], timeout: 0.25)
+        }
+        #expect(Date().timeIntervalSince(start) < 1.5)
+    }
 }
