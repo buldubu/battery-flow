@@ -4,6 +4,7 @@ import AppKit
 final class AwakeMenu: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let session: AwakeSession
+    private let lidBrightness: LidBrightness?
     private let systemSleep = SystemSleep()
     private var showingMenu = false
     private var changingSleep = false
@@ -11,6 +12,10 @@ final class AwakeMenu: NSObject {
 
     init(preferences: AppPreferences) {
         session = AwakeSession(preferences: preferences)
+        lidBrightness = DisplayBrightness.builtIn.flatMap { display in
+            let brightness = LidBrightness(preferences: preferences, display: display)
+            return brightness.start() ? brightness : nil
+        }
         super.init()
         item.autosaveName = "BatteryFlowKeepAwake"
         item.button?.target = self
@@ -33,7 +38,10 @@ final class AwakeMenu: NSObject {
         }
     }
 
-    func stop() { session.stop() }
+    func stop() {
+        lidBrightness?.stop()
+        session.stop()
+    }
 
     private func refreshLidSleepStatus() async {
         if let disabled = await systemSleep.disabled() {
@@ -103,6 +111,10 @@ final class AwakeMenu: NSObject {
         updateIcon()
     }
 
+    @objc private func toggleLidBrightness() {
+        lidBrightness?.enabled.toggle()
+    }
+
     private func showMenu() {
         guard !showingMenu, let button = item.button else { return }
         showingMenu = true
@@ -154,6 +166,13 @@ final class AwakeMenu: NSObject {
             else { row.toolTip = note }
         } else {
             add("Sleep Settings Unavailable", symbol: "exclamationmark.circle")
+        }
+        if let lidBrightness {
+            let row = add("Dim Display on Lid Close", symbol: "sun.min", action: #selector(toggleLidBrightness))
+            row.state = lidBrightness.enabled ? .on : .off
+            row.toolTip = "Set the built-in display to 0% brightness when the lid closes and restore it when it opens."
+        } else {
+            add("Lid Dimming Unavailable", symbol: "sun.min")
         }
         if let external, !external.isEmpty {
             let row = add("Apps Preventing Sleep", symbol: "square.stack.3d.up")

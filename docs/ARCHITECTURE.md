@@ -54,6 +54,8 @@ The reader, clock, preferences, health service, and history file access can be i
 
 ## Sleep controls
 
+`LidBrightness` watches `IOPMrootDomain` clamshell notifications independently of sleep assertions. It rechecks the lid after wake and display changes, and retries briefly if the built-in panel is offline. Brightness control uses the private macOS DisplayServices framework, loaded at runtime so the app can still launch if the API goes away. Only a successful dim saves a level in preferences. On relaunch, recovery preserves any nonzero brightness the user has already set.
+
 The cup runs an app-owned `caffeinate` process with a PID lifetime tied to Battery Flow. The separate lid control reads `SleepDisabled` from `pmset -g`, writes the requested boolean and verifies it by reading the setting again. It affects the whole system. The menu also reads other processes' active assertions through IOKit.
 
 The lid action tries `/usr/bin/sudo -n -k /usr/bin/pmset -a disablesleep` with the value `1` or `0`. This ignores cached credentials. If the command fails, macOS requests administrator approval for that change alone. Canceling ends the request. The temporary cup action never requires privileges.

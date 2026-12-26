@@ -24,6 +24,14 @@ final class AppPreferences: ObservableObject {
     @Published var appearance: AppAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appearance") } }
     @Published var showPercentage: Bool { didSet { defaults.set(showPercentage, forKey: "showPercentage") } }
     var awakeMode: AwakeMode { didSet { defaults.set(awakeMode.rawValue, forKey: "awakeMode") } }
+    var dimOnLidClose: Bool { didSet { defaults.set(dimOnLidClose, forKey: "dimOnLidClose") } }
+    var brightnessBeforeLidClose: Float? {
+        get {
+            let value = defaults.float(forKey: "brightnessBeforeLidClose")
+            return value > 0 && value <= 1 ? value : nil
+        }
+        set { defaults.set(newValue, forKey: "brightnessBeforeLidClose") }
+    }
     @Published var animationsEnabled: Bool { didSet { defaults.set(animationsEnabled, forKey: "animationsEnabled") } }
     @Published var recordingEnabled: Bool { didSet { defaults.set(recordingEnabled, forKey: "recordingEnabled") } }
     @Published private(set) var retentionDays: Int
@@ -44,6 +52,7 @@ final class AppPreferences: ObservableObject {
         appearance = AppAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         showPercentage = defaults.bool(forKey: "showPercentage")
         awakeMode = AwakeMode(savedValue: defaults.string(forKey: "awakeMode"))
+        dimOnLidClose = defaults.object(forKey: "dimOnLidClose") as? Bool ?? true
         animationsEnabled = defaults.object(forKey: "animationsEnabled") as? Bool ?? true
         recordingEnabled = defaults.object(forKey: "recordingEnabled") as? Bool ?? true
         let days = defaults.integer(forKey: "retentionDays")
