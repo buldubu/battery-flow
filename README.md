@@ -31,6 +31,7 @@ Right-click or Control-click the cup for sleep options.
 - **Keep Mac Awake** starts or stops the temporary session. Ordinary launches start with it off. The installer resumes an active session when updating the app.
 - **Keep Display On** also prevents display sleep during a session. This preference is on by default. Changes apply immediately. Uncheck it to let the display turn off normally.
 - **Keep Awake with Lid Closed** toggles the system-wide sleep override on battery and AC power. A checkmark means sleep is disabled, including while the lid is open and after quitting. Select it again to allow sleep. This undocumented setting can vary by Mac and macOS release. Turn it off before putting the Mac in a bag.
+- **Dim Display on Lid Close** sets the built-in display to 0% brightness when you close the lid and restores its previous brightness when you reopen it. It starts on by default and works independently of Keep Awake. External displays and sleep settings stay unchanged. Turn it off or quit Battery Flow to restore brightness early.
 - **Apps Preventing Sleep** lists other processes requesting wakefulness when you open the menu. A detached session with no identifiable app appears as **Other Session**.
 
 Stopping a session or quitting releases only Battery Flow's own wake request. Other apps and the system-wide setting can keep your Mac awake even with an empty cup.
