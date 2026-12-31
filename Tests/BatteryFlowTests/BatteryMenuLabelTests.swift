@@ -91,6 +91,38 @@ struct BatteryMenuLabelTests {
         #expect(low.tiffRepresentation != high.tiffRepresentation)
     }
 
+    @Test func menuBarReadoutsFormatPowerTimeAndCombinedLabels() throws {
+        var discharging = PowerSnapshot(
+            state: .onBattery, chargePercent: 55,
+            energy: BatteryEnergy(capacity: BatteryCapacity(current: 1500, full: 3000)!, nominalMillivolts: 12_000, liveMillivolts: nil),
+            externalConnected: false, isCharging: false,
+            adapter: PowerReading(0), battery: PowerReading(-12.0), system: PowerReading(12.0), quality: .valid)
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .iconOnly) == "")
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .percentage) == "55%")
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .power) == "−12.0 W")
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .timeRemaining) == "1h 30m")
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .percentageAndPower) == "55% · −12.0 W")
+
+        let wide = BatteryMenuImage.image(for: discharging, readout: .percentageAndPower)
+        let iconOnly = BatteryMenuImage.image(for: discharging, readout: .iconOnly)
+        #expect(wide.size.width > iconOnly.size.width)
+        let wideData = try #require(wide.tiffRepresentation)
+        let bitmap = try #require(NSBitmapImageRep(data: wideData))
+        #expect(hasInk(bitmap, from: 29, to: wide.size.width, imageWidth: wide.size.width))
+
+        // While Sailing (idle battery), .power shows Mac load and .timeRemaining falls back to charge %.
+        let sailing = PowerSnapshot(
+            state: .paused, chargePercent: 80, externalConnected: true, isCharging: false,
+            adapter: PowerReading(9.5), battery: PowerReading(0), system: PowerReading(9.5), quality: .valid)
+        #expect(BatteryMenuImage.labelText(for: sailing, readout: .power) == "9.5 W")
+        #expect(BatteryMenuImage.labelText(for: sailing, readout: .timeRemaining) == "80%")
+
+        // Stale or awaiting power shows dash for .power and keeps percentage in combined mode.
+        discharging.isAwaitingPowerData = true
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .power) == "—")
+        #expect(BatteryMenuImage.labelText(for: discharging, readout: .percentageAndPower) == "55%")
+    }
+
     private func hasInk(_ bitmap: NSBitmapImageRep, from: CGFloat, to: CGFloat, imageWidth: CGFloat) -> Bool {
         let scale = CGFloat(bitmap.pixelsWide) / imageWidth
         for x in Int(from * scale)..<Int(to * scale) {

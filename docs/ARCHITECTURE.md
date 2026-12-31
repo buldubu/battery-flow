@@ -12,7 +12,7 @@ Remaining and full energy are live estimates. The reader accepts a matched pair 
 
 The runtime estimate divides remaining Wh by the magnitude of the displayed battery discharge in watts. It requires fresh battery-only power above the idle threshold. While charging, Battery Flow shows macOS’s reported `Time to Full Charge` (falling back to `AvgTimeToFull` when absent). While connected to AC power, it also reads macOS `powerd`’s world-readable `/Library/Preferences/com.apple.powerd.charging.plist` via `PropertyListSerialization` (verifying `bootSessionUUID` without unarchiving private classes) to detect an active sub-100% charge limit without privileges; when below that limit, it estimates time to the limit from the current charge rate (bounded by macOS’s time-to-full). Energy and time estimates stay out of the history file. The old temperature field is retained for reading and exporting legacy observations.
 
-`PowerMonitor` coordinates one cancellable polling schedule, coalesces source notifications, and prevents overlapping reads. Intervals are 1 second visible and 30 seconds hidden, or 2/60 seconds in Low Power Mode. Opening the panel, waking, and changing power source trigger a refresh.
+`PowerMonitor` coordinates one cancellable polling schedule, coalesces source notifications, observes `ProcessInfo.thermalStateDidChangeNotification`, and prevents overlapping reads. Intervals are 1 second visible and 30 seconds hidden, or 2/60 seconds in Low Power Mode (with a brief catch-up poll when a hidden 60-second wake lands just under the 60-second history interval). Opening the panel, waking, and changing power source trigger a refresh.
 
 Live presentation uses a three-second time-based smoothing constant. Source, state, direction, and sleep/wake changes reset smoothing. History receives validated unsmoothed observations. Failures preserve the last successful timestamp and mark readings stale.
 
@@ -36,7 +36,7 @@ Recovery backs up partially damaged files before rewriting valid records. Wholly
 
 Aggregation is cached by data revision, range, and current minute. Stable time buckets and separate recording segments preserve graph identity and visible gaps. Charts use linear interpolation.
 
-Chart inspection snaps to plotted samples and reports the original observation count and time span for each bucket. Summary statistics use unaggregated valid observations. CSV export snapshots the selected range, including pending observations, before opening a standalone save panel. Encoding and atomic disk writes run off the main actor; the export controller remains alive until completion or cancellation even if the popover closes. CSV includes quality/provenance and leaves rejected power values blank.
+Chart inspection snaps to plotted samples and reports the original observation count and time span for each bucket. Summary statistics use unaggregated valid observations, and energy totals integrate contiguous valid intervals (`< 120 s`) while skipping sleep gaps. CSV export snapshots the selected range, including pending observations, before opening a standalone save panel. Encoding and atomic disk writes run off the main actor; the export controller remains alive until completion or cancellation even if the popover closes. CSV includes quality/provenance and leaves rejected power values blank.
 
 `HistoryPowerFlow` converts only plotted values to a source/consumer convention: adapter input stays positive, Mac consumption is negated, and battery power is negated so charging is below zero and discharge above zero. Inspection uses directional battery labels. Aggregation, summary statistics, history files, and CSV keep the original measurement convention.
 
@@ -52,11 +52,13 @@ Chart inspection snaps to plotted samples and reports the original observation c
 
 The reader, clock, preferences, health service, and history file access can be injected. Tests and the UI review tool use isolated stores rather than changing an installed application's data.
 
-## Sleep controls
+## Sleep controls and alerts
 
-`LidBrightness` watches `IOPMrootDomain` clamshell notifications independently of sleep assertions. It rechecks the lid after wake and display changes, and retries briefly if the built-in panel is offline. Brightness control uses the private macOS DisplayServices framework, loaded at runtime so the app can still launch if the API goes away. Only a successful dim saves a level in preferences. On relaunch, recovery preserves any nonzero brightness the user has already set.
+`LidBrightness` watches `IOPMrootDomain` clamshell notifications independently of sleep assertions (or gated to `SleepDisabled == 1` when configured). It rechecks the lid after wake and display changes, pauses briefly on lid open so `corebrightnessd` wakes the ambient light sensor before restoring brightness, preserves manual brightness adjustments, and retries briefly if the built-in panel is offline. Brightness control uses the private macOS DisplayServices framework, loaded at runtime so the app can still launch if the API goes away. Only a successful dim saves a level in preferences. On relaunch, recovery preserves any nonzero brightness the user has already set.
 
-The cup runs an app-owned `caffeinate` process with a PID lifetime tied to Battery Flow. The separate lid control reads `SleepDisabled` from `pmset -g`, writes the requested boolean and verifies it by reading the setting again. It affects the whole system. The menu also reads other processes' active assertions through IOKit.
+The cup runs an app-owned `caffeinate` process with a PID lifetime tied to Battery Flow and supports optional timed sessions (`AwakeDuration`). The separate lid control reads `SleepDisabled` from `pmset -g`, refreshes on wake and `com.apple.system.powermanagement.powermanagementconfig` notifications, writes the requested boolean, and verifies it by reading the setting again. It affects the whole system. The menu also reads other processes' active assertions through IOKit.
+
+`BatteryAlertCoordinator` evaluates snapshots and thermal pressure with hysteresis and cooldowns to enforce the low-battery safety guard (stopping `caffeinate` and calling passwordless `pmset -a disablesleep 0` without prompting) and deliver optional native `UNUserNotificationCenter` notifications when running from a bundled `.app`.
 
 The lid action tries `/usr/bin/sudo -n -k /usr/bin/pmset -a disablesleep` with the value `1` or `0`. This ignores cached credentials. If the command fails, macOS requests administrator approval for that change alone. Canceling ends the request. The temporary cup action never requires privileges.
 

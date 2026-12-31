@@ -7,10 +7,13 @@ struct BatteryMenuLabel: View {
 
     var body: some View {
         // MenuBarExtra extracts a native status-item image; sibling images are not a reliable label.
-        Image(nsImage: BatteryMenuImage.image(for: monitor.snapshot, showPercentage: preferences.showPercentage))
+        let readout = preferences.menuBarReadout
+        let text = BatteryMenuImage.labelText(for: monitor.snapshot, readout: readout)
+        let extra = text.isEmpty || text == monitor.snapshot.chargeText ? "" : ", \(text)"
+        Image(nsImage: BatteryMenuImage.image(for: monitor.snapshot, readout: readout))
             .renderingMode(.template)
-            .accessibilityLabel("Battery Flow, \(monitor.snapshot.chargeText), \(monitor.snapshot.displayTitle)")
-            .help("Battery Flow — \(monitor.snapshot.displayTitle), \(monitor.snapshot.chargeText)")
+            .accessibilityLabel("Battery Flow, \(monitor.snapshot.chargeText), \(monitor.snapshot.displayTitle)\(extra)")
+            .help("Battery Flow — \(monitor.snapshot.displayTitle), \(monitor.snapshot.chargeText)\(extra)")
     }
 }
 
@@ -18,24 +21,28 @@ struct BatteryMenuLabel: View {
 enum BatteryMenuImage {
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 64
+        cache.countLimit = 96
         return cache
     }()
 
     static func image(for snapshot: PowerSnapshot, showPercentage: Bool) -> NSImage {
+        image(for: snapshot, readout: showPercentage ? .percentage : .iconOnly)
+    }
+
+    static func image(for snapshot: PowerSnapshot, readout: MenuBarReadout) -> NSImage {
         let symbol = symbol(for: snapshot)
         let charging = snapshot.state == .charging && !snapshot.isStale
-        let percentage = showPercentage ? snapshot.chargeText : ""
-        let key = "\(symbol)|\(percentage)|\(charging ? snapshot.chargeText : "")" as NSString
+        let text = labelText(for: snapshot, readout: readout)
+        let key = "\(symbol)|\(text)|\(charging ? snapshot.chargeText : "")" as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
         let textAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
             .foregroundColor: NSColor.black
         ]
-        let textSize = NSAttributedString(string: percentage, attributes: textAttributes).size()
+        let textSize = text.isEmpty ? .zero : NSAttributedString(string: text, attributes: textAttributes).size()
         let iconWidth: CGFloat = symbol == "sailboat.fill" ? 18 : 25
-        let width = iconWidth + (showPercentage ? 4 + ceil(textSize.width) : 0)
+        let width = iconWidth + (text.isEmpty ? 0 : 4 + ceil(textSize.width))
         let chargePercent = snapshot.chargePercent
         let image = NSImage(size: NSSize(width: width, height: 18), flipped: false) { _ in
             if charging {
@@ -46,18 +53,50 @@ enum BatteryMenuImage {
                     : NSRect(x: 0, y: 0, width: iconWidth, height: 18)
                 Self.drawSymbol(symbol, in: bounds)
             }
-            if showPercentage {
-                let text = NSAttributedString(string: percentage, attributes: [
+            if !text.isEmpty {
+                let attributed = NSAttributedString(string: text, attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
                     .foregroundColor: NSColor.black
                 ])
-                text.draw(at: NSPoint(x: iconWidth + 4, y: floor((18 - text.size().height) / 2)))
+                attributed.draw(at: NSPoint(x: iconWidth + 4, y: floor((18 - attributed.size().height) / 2)))
             }
             return true
         }
         image.isTemplate = true
         cache.setObject(image, forKey: key)
         return image
+    }
+
+    static func labelText(for snapshot: PowerSnapshot, readout: MenuBarReadout) -> String {
+        switch readout {
+        case .iconOnly:
+            return ""
+        case .percentage:
+            return snapshot.chargeText
+        case .power:
+            guard !snapshot.isStale, !snapshot.isAwaitingPowerData, snapshot.quality != .inconsistent else {
+                return "—"
+            }
+            if snapshot.state == .onBattery || snapshot.state == .charging || snapshot.state == .supplementing,
+               let battery = snapshot.batteryPowerWatts, abs(battery) > 0.2 {
+                return ReadingFormat.watts(battery, signed: true)
+            }
+            if let system = snapshot.systemPowerWatts {
+                return ReadingFormat.watts(system)
+            }
+            return "—"
+        case .timeRemaining:
+            if let minutes = snapshot.minutesRemaining {
+                return ReadingFormat.duration(minutes: minutes)
+            }
+            if let charging = snapshot.chargingTimeEstimate {
+                return ReadingFormat.duration(minutes: charging.minutes)
+            }
+            return snapshot.chargeText
+        case .percentageAndPower:
+            let power = labelText(for: snapshot, readout: .power)
+            return power == "—" ? snapshot.chargeText : "\(snapshot.chargeText) · \(power)"
+        }
     }
 
     static func symbol(for snapshot: PowerSnapshot) -> String {

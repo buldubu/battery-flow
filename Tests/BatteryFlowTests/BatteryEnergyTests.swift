@@ -178,4 +178,29 @@ struct BatteryEnergyTests {
         waiting.isAwaitingPowerData = true
         #expect(waiting.chargingTimeEstimate == nil)
     }
+
+    @Test func activeChargeLimitDoesNotFallBackToFullTimeAtLimitOrWithoutPower() {
+        var raw = telemetry()
+        raw.externalConnected = true
+        raw.isCharging = true
+        raw.chargePercent = 80
+        raw.timeToFullMinutes = 45
+        raw.chargeLimitPercent = 80
+        raw.directAdapterPowerMilliwatts = 15_000
+        raw.directBatteryPowerMilliwatts = 5_000
+        raw.directSystemLoadMilliwatts = 10_000
+        // Topping off at the active 80% limit must not claim "45m until full (100%)".
+        #expect(PowerMath.snapshot(from: raw).chargingTimeEstimate == nil)
+
+        // Below the active 80% limit without live battery watts also avoids falling back to 100%.
+        raw.chargePercent = 70
+        raw.directAdapterPowerMilliwatts = nil
+        raw.directBatteryPowerMilliwatts = nil
+        raw.directSystemLoadMilliwatts = nil
+        raw.voltageMillivolts = nil
+        raw.amperageMilliamps = nil
+        raw.systemVoltageInMillivolts = nil
+        raw.systemCurrentInMilliamps = nil
+        #expect(PowerMath.snapshot(from: raw).chargingTimeEstimate == nil)
+    }
 }

@@ -40,30 +40,42 @@ struct DisplayBrightness {
 
 @MainActor
 final class LidBrightness {
+    /// Wait briefly on lid open so CoreBrightness handles ClamshellUpdate and wakes the ALS
+    /// before restoring brightness, preventing a 0-lux Auto-Brightness curve commit.
+    static let defaultRestoreDelay: Duration = .milliseconds(750)
+
     private let preferences: AppPreferences
     private let display: DisplayBrightness
+    private let restoreDelay: Duration
+    private let shouldDim: @MainActor () -> Bool
     private var events: LidEvents?
     private var retry: Task<Void, Never>?
     private var recovering: Bool
 
-    init(preferences: AppPreferences, display: DisplayBrightness) {
+    init(preferences: AppPreferences, display: DisplayBrightness,
+         restoreDelay: Duration = defaultRestoreDelay,
+         shouldDim: @escaping @MainActor () -> Bool = { true }) {
         self.preferences = preferences
         self.display = display
+        self.restoreDelay = restoreDelay
+        self.shouldDim = shouldDim
         recovering = preferences.brightnessBeforeLidClose != nil
     }
+
+    var isLidClosed: Bool? { events?.closed }
 
     var enabled: Bool {
         get { preferences.dimOnLidClose }
         set {
             preferences.dimOnLidClose = newValue
-            refresh()
+            refresh(immediate: true)
         }
     }
 
     func start() -> Bool {
-        events = LidEvents { [weak self] in self?.refresh() }
+        events = LidEvents { [weak self] in self?.refresh(immediate: false) }
         guard events != nil else { return false }
-        refresh()
+        refresh(immediate: true)
         return true
     }
 
@@ -73,13 +85,26 @@ final class LidBrightness {
         apply(closed: false)
     }
 
-    private func refresh() {
+    func recheck(immediate: Bool = true) {
+        refresh(immediate: immediate)
+    }
+
+    private func refresh(immediate: Bool) {
         retry?.cancel()
-        guard !apply(closed: events?.closed) else { return }
-        // The lid notification can precede the panel coming back online.
+        let closed = events?.closed
+        let delayRestore = !immediate && !recovering && restoreDelay > .zero
+            && closed == false && preferences.brightnessBeforeLidClose != nil
+        if !delayRestore, apply(closed: closed) { return }
+        // On lid open, pause briefly for ALS wakeup; also retry if the panel is coming back online.
+        let delay = restoreDelay
         retry = Task { [weak self] in
-            for delay in [200, 500, 1000, 2000] {
-                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            if delayRestore {
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self, !Task.isCancelled, let events = self.events else { return }
+                if self.apply(closed: events.closed) { return }
+            }
+            for step in [200, 500, 1000, 2000] {
+                do { try await Task.sleep(for: .milliseconds(step)) } catch { return }
                 guard let self, !Task.isCancelled, let events = self.events else { return }
                 if self.apply(closed: events.closed) { return }
             }
@@ -89,20 +114,26 @@ final class LidBrightness {
     // Return false when the lid or display is temporarily unavailable.
     @discardableResult
     func apply(closed: Bool?) -> Bool {
-        if enabled && closed == nil { return false }
+        let active = enabled && shouldDim()
+        if active && closed == nil { return false }
         if recovering {
             // After an interrupted session the user may already have adjusted the display.
             guard let current = display.read(), (0...1).contains(current) else { return false }
             if current > 0 { preferences.brightnessBeforeLidClose = nil }
             recovering = false
         }
-        if enabled && closed == true {
+        if active && closed == true {
             guard preferences.brightnessBeforeLidClose == nil else { return true }
             guard let current = display.read(), (0...1).contains(current) else { return false }
             guard current > 0 else { return true }
             guard display.write(0) else { return false }
             preferences.brightnessBeforeLidClose = current
         } else if let previous = preferences.brightnessBeforeLidClose {
+            // Respect a manual brightness adjustment made before restore completes.
+            if let current = display.read(), current > 0 {
+                preferences.brightnessBeforeLidClose = nil
+                return true
+            }
             guard display.write(previous) else { return false }
             preferences.brightnessBeforeLidClose = nil
         }

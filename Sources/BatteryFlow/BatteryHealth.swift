@@ -127,6 +127,7 @@ enum BoundedCommand {
         private var stdoutData = Data()
         private var exitStatus: Int32?
         private var didFinishReading = false
+        private var started = false
         private var timedOut = false
         private var cancelled = false
         private var finished = false
@@ -134,17 +135,21 @@ enum BoundedCommand {
 
         func start(executable: String, arguments: [String], timeout: TimeInterval,
                    continuation: CheckedContinuation<Data, any Error>) {
-            self.continuation = continuation
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-
-            if lock.withLock({ cancelled }) {
+            let alreadyCancelled = lock.withLock { () -> Bool in
+                if finished { return true }
+                self.continuation = continuation
+                return cancelled
+            }
+            if alreadyCancelled {
                 try? output.fileHandleForReading.close()
                 resume(with: .failure(CancellationError()))
                 return
             }
+
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = arguments
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
 
             // Register terminationHandler before run(); never call Process.waitUntilExit()
             // across threads because NSConcreteTask's CFRunLoop wait can deadlock if the child exits early.
@@ -166,13 +171,31 @@ enum BoundedCommand {
                 return
             }
 
+            let cancelledDuringLaunch = lock.withLock { () -> Bool in
+                started = true
+                return cancelled
+            }
+            if cancelledDuringLaunch {
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    self?.terminateProcess(isTimeout: false, grace: 0.25)
+                    try? self?.output.fileHandleForReading.close()
+                }
+                return
+            }
+
             let grace = min(0.25, timeout / 2)
             let watchdog = DispatchWorkItem { [weak self] in
                 self?.terminateProcess(isTimeout: true, grace: grace)
             }
-            lock.withLock { self.watchdog = watchdog }
-            DispatchQueue.global(qos: .utility).asyncAfter(
-                deadline: .now() + max(0.01, timeout - grace), execute: watchdog)
+            let shouldScheduleWatchdog = lock.withLock { () -> Bool in
+                guard !finished && !cancelled else { return false }
+                self.watchdog = watchdog
+                return true
+            }
+            if shouldScheduleWatchdog {
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + max(0.01, timeout - grace), execute: watchdog)
+            }
 
             // Drain stdout on a GCD utility thread rather than Swift's cooperative thread pool.
             DispatchQueue.global(qos: .utility).async { [self] in
@@ -192,7 +215,8 @@ enum BoundedCommand {
                 cancelled = true
                 watchdog?.cancel()
                 watchdog = nil
-                return !finished
+                // If start() hasn't marked `started` yet, start() will observe `cancelled` under lock.
+                return started && !finished
             }
             if shouldTerminate {
                 DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -203,7 +227,7 @@ enum BoundedCommand {
 
         private func terminateProcess(isTimeout: Bool, grace: TimeInterval) {
             let shouldKill = lock.withLock { () -> Bool in
-                guard !finished else { return false }
+                guard started && !finished else { return false }
                 if isTimeout { timedOut = true }
                 return true
             }

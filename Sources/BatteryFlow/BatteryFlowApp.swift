@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -8,18 +9,61 @@ final class AppModel: ObservableObject {
     let history: HistoryStore
     let loginController: LaunchAtLoginController
     let awakeMenu: AwakeMenu
+    let alerts: BatteryAlertCoordinator
     let exporter = HistoryExportController()
     let lidPermissions = LidPermissions()
     lazy var settings = SettingsWindowController(model: self)
+    private var subscriptions = Set<AnyCancellable>()
 
     init() {
         preferences = AppPreferences()
         history = HistoryStore(preferences: preferences)
         monitor = PowerMonitor(history: history, preferences: preferences)
         loginController = LaunchAtLoginController()
-        awakeMenu = AwakeMenu(preferences: preferences)
+        let awake = AwakeMenu(preferences: preferences)
+        awakeMenu = awake
+        alerts = BatteryAlertCoordinator(preferences: preferences) { [weak awake] in
+            await awake?.enforceLowBatteryGuard()
+                ?? LowBatteryGuardAction(stoppedSession: false, reenabledSystemSleep: false, systemSleepRemainsDisabled: false)
+        }
         AppDelegate.model = self
+
+        monitor.$snapshot.dropFirst().sink { [weak self] snapshot in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.alerts.evaluate(
+                    snapshot: snapshot,
+                    thermalLevel: self.monitor.thermalLevel,
+                    lidSleepDisabled: self.awakeMenu.lidSleepDisabled,
+                    isLidClosed: self.awakeMenu.isLidClosed,
+                    now: snapshot.timestamp ?? Date()
+                )
+            }
+        }.store(in: &subscriptions)
+
+        monitor.$thermalLevel.sink { [weak self] level in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.awakeMenu.thermalLevel = level
+                await self.alerts.evaluate(
+                    snapshot: self.monitor.snapshot,
+                    thermalLevel: level,
+                    lidSleepDisabled: self.awakeMenu.lidSleepDisabled,
+                    isLidClosed: self.awakeMenu.isLidClosed,
+                    now: Date()
+                )
+            }
+        }.store(in: &subscriptions)
+
         monitor.start()
+    }
+
+    func setKeepDisplayOn(_ enabled: Bool) {
+        awakeMenu.setKeepDisplayOn(enabled)
+    }
+
+    func requestNotificationAccess() {
+        Task { await alerts.requestAuthorizationIfNeeded() }
     }
 }
 

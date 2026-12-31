@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 
-enum SettingsTab: Hashable { case general, history, battery }
+enum SettingsTab: Hashable { case general, keepAwake, history, battery }
 
 @MainActor
 final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelegate {
@@ -25,7 +25,10 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
         if controller == nil {
             let host = NSHostingController(rootView: SettingsView(
                 preferences: model.preferences, monitor: model.monitor, history: model.history,
-                loginController: model.loginController, lidPermissions: model.lidPermissions, coordinator: self))
+                loginController: model.loginController, lidPermissions: model.lidPermissions,
+                setKeepDisplayOn: { [weak model] enabled in model?.setKeepDisplayOn(enabled) },
+                requestNotificationAccess: { [weak model] in model?.requestNotificationAccess() },
+                coordinator: self))
             let window = NSWindow(contentViewController: host)
             window.title = "Battery Flow Settings"
             window.styleMask = [.titled, .closable, .miniaturizable]
@@ -71,16 +74,23 @@ private struct SettingsView: View {
     let history: HistoryStore
     let loginController: LaunchAtLoginController
     let lidPermissions: LidPermissions
+    let setKeepDisplayOn: (Bool) -> Void
+    let requestNotificationAccess: () -> Void
     @ObservedObject var coordinator: SettingsWindowController
 
     var body: some View {
         TabView(selection: $coordinator.selectedTab) {
-            GeneralSettings(preferences: preferences, login: loginController,
-                            lidPermissions: lidPermissions, lidRefreshToken: coordinator.lidRefreshToken)
+            GeneralSettings(preferences: preferences, login: loginController)
                 .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+            KeepAwakeSettings(preferences: preferences, lidPermissions: lidPermissions,
+                              lidRefreshToken: coordinator.lidRefreshToken,
+                              setKeepDisplayOn: setKeepDisplayOn,
+                              requestNotificationAccess: requestNotificationAccess)
+                .tabItem { Label("Keep Awake", systemImage: "cup.and.saucer") }.tag(SettingsTab.keepAwake)
             HistorySettings(preferences: preferences, history: history)
                 .tabItem { Label("History", systemImage: "chart.xyaxis.line") }.tag(SettingsTab.history)
-            BatterySettings(monitor: monitor)
+            BatterySettings(preferences: preferences, monitor: monitor,
+                            requestNotificationAccess: requestNotificationAccess)
                 .tabItem { Label("Battery", systemImage: "battery.75percent") }.tag(SettingsTab.battery)
         }
         .padding(16)
@@ -97,8 +107,6 @@ private struct SettingsView: View {
 private struct GeneralSettings: View {
     @ObservedObject var preferences: AppPreferences
     @ObservedObject var login: LaunchAtLoginController
-    let lidPermissions: LidPermissions
-    let lidRefreshToken: Int
     private var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "Development") (\(info["CFBundleVersion"] as? String ?? "—"))"
@@ -122,9 +130,12 @@ private struct GeneralSettings: View {
                 Picker("Appearance", selection: $preferences.appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.rawValue).tag($0) }
                 }
-                Toggle("Show percentage in menu bar", isOn: $preferences.showPercentage)
+                Picker("Menu bar display", selection: $preferences.menuBarReadout) {
+                    ForEach(MenuBarReadout.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Text("Power shows battery charge/discharge watts, or Mac load while plugged in and idle.")
+                    .font(AppTypography.secondary).foregroundStyle(.secondary)
             }
-            LidPermissionSettings(permissions: lidPermissions, refreshToken: lidRefreshToken)
             Section("Motion") {
                 Toggle("Animate power flow", isOn: $preferences.animationsEnabled)
                 Text("Animation pauses in Low Power Mode and when Reduce Motion is enabled.")
@@ -134,6 +145,58 @@ private struct GeneralSettings: View {
                 SettingsReadout("Battery Flow", value: version)
                     .font(AppTypography.secondary).foregroundStyle(.secondary)
             }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct KeepAwakeSettings: View {
+    @ObservedObject var preferences: AppPreferences
+    let lidPermissions: LidPermissions
+    let lidRefreshToken: Int
+    let setKeepDisplayOn: (Bool) -> Void
+    let requestNotificationAccess: () -> Void
+
+    var body: some View {
+        Form {
+            Section("Session") {
+                Toggle("Keep display on during Keep Awake", isOn: Binding(
+                    get: { preferences.awakeMode == .display },
+                    set: { setKeepDisplayOn($0) }
+                ))
+                Text("Right-click the menu-bar cup for timed sessions (30 minutes to 4 hours) and sleep requests.")
+                    .font(AppTypography.secondary).foregroundStyle(.secondary)
+            }
+            Section("Closed lid display") {
+                Toggle("Dim built-in display on lid close", isOn: $preferences.dimOnLidClose)
+                Toggle("Only dim when lid sleep is disabled", isOn: $preferences.dimOnlyWhenSleepDisabled)
+                    .disabled(!preferences.dimOnLidClose)
+                Text("Lowers the built-in display to 0% brightness when the lid closes and restores it after a brief ambient-light settle window on open.")
+                    .font(AppTypography.secondary).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Low-battery safety guard") {
+                Toggle("Stop Keep Awake on low battery", isOn: Binding(
+                    get: { preferences.lowBatteryGuardEnabled },
+                    set: { enabled in
+                        preferences.lowBatteryGuardEnabled = enabled
+                        if enabled { requestNotificationAccess() }
+                    }
+                ))
+                Picker("Trigger at", selection: Binding(
+                    get: { preferences.lowBatteryGuardPercent },
+                    set: { preferences.setLowBatteryGuardPercent($0) }
+                )) {
+                    ForEach(AppPreferences.validLowBatteryGuardThresholds, id: \.self) { value in
+                        Text("\(value)%").tag(value)
+                    }
+                }
+                .disabled(!preferences.lowBatteryGuardEnabled)
+                Text("Stops active Keep Awake sessions on battery power and re-enables lid sleep automatically when Passwordless Lid Control is active.")
+                    .font(AppTypography.secondary).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LidPermissionSettings(permissions: lidPermissions, refreshToken: lidRefreshToken)
         }
         .formStyle(.grouped)
     }
@@ -158,7 +221,7 @@ private struct LidPermissionSettings: View {
     }
 
     var body: some View {
-        Section("Keep Awake") {
+        Section("Permissions") {
             Toggle("Passwordless Lid Control", isOn: Binding(
                 get: { permission == .managed || permission == .external },
                 set: { enabled in
@@ -278,7 +341,10 @@ private struct HistorySettings: View {
 }
 
 private struct BatterySettings: View {
+    @ObservedObject var preferences: AppPreferences
     @ObservedObject var monitor: PowerMonitor
+    let requestNotificationAccess: () -> Void
+
     var body: some View {
         Form {
             Section("Battery health") {
@@ -313,6 +379,66 @@ private struct BatterySettings: View {
                 Button("Open Battery Settings") { SystemSettings.openBattery() }
                 Text("Change the charge limit, Optimized Battery Charging, and Low Power Mode in macOS Battery settings. Available options depend on your Mac and macOS version.")
                     .font(AppTypography.secondary).foregroundStyle(.secondary)
+            }
+            Section("Notifications") {
+                HStack {
+                    Toggle("Low battery alert", isOn: Binding(
+                        get: { preferences.notifyLowBattery },
+                        set: { enabled in
+                            preferences.notifyLowBattery = enabled
+                            if enabled { requestNotificationAccess() }
+                        }
+                    ))
+                    Spacer()
+                    Picker("Low battery threshold", selection: Binding(
+                        get: { preferences.notifyLowBatteryPercent },
+                        set: { preferences.setNotifyLowBatteryPercent($0) }
+                    )) {
+                        ForEach(AppPreferences.validLowBatteryAlertThresholds, id: \.self) { Text("\($0)%").tag($0) }
+                    }
+                    .labelsHidden().frame(width: 84).disabled(!preferences.notifyLowBattery)
+                }
+                HStack {
+                    Toggle("Charge target alert", isOn: Binding(
+                        get: { preferences.notifyChargeTarget },
+                        set: { enabled in
+                            preferences.notifyChargeTarget = enabled
+                            if enabled { requestNotificationAccess() }
+                        }
+                    ))
+                    Spacer()
+                    Picker("Charge target threshold", selection: Binding(
+                        get: { preferences.notifyChargeTargetPercent },
+                        set: { preferences.setNotifyChargeTargetPercent($0) }
+                    )) {
+                        ForEach(AppPreferences.validChargeTargetAlertThresholds, id: \.self) { Text("\($0)%").tag($0) }
+                    }
+                    .labelsHidden().frame(width: 84).disabled(!preferences.notifyChargeTarget)
+                }
+                HStack {
+                    Toggle("Sustained high power alert (5 min)", isOn: Binding(
+                        get: { preferences.notifyHighPower },
+                        set: { enabled in
+                            preferences.notifyHighPower = enabled
+                            if enabled { requestNotificationAccess() }
+                        }
+                    ))
+                    Spacer()
+                    Picker("High power threshold", selection: Binding(
+                        get: { preferences.notifyHighPowerWatts },
+                        set: { preferences.setNotifyHighPowerWatts($0) }
+                    )) {
+                        ForEach(AppPreferences.validHighPowerAlertThresholds, id: \.self) { Text("\($0) W").tag($0) }
+                    }
+                    .labelsHidden().frame(width: 84).disabled(!preferences.notifyHighPower)
+                }
+                Toggle("Thermal pressure warnings", isOn: Binding(
+                    get: { preferences.notifyThermalWarning },
+                    set: { enabled in
+                        preferences.notifyThermalWarning = enabled
+                        if enabled { requestNotificationAccess() }
+                    }
+                ))
             }
         }
         .formStyle(.grouped)

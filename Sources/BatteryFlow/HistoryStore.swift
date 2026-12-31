@@ -370,6 +370,12 @@ final class HistoryStore: ObservableObject {
         let point = preferences.recordingEnabled && snapshot.state != .unavailable ? HistoryPoint(snapshot: snapshot) : nil
         apply(await persistence.synchronize(now: clock.now, retentionDays: preferences.retentionDays, point: point))
     }
+    func secondsUntilNextRecord(at now: Date) -> TimeInterval? {
+        guard preferences.recordingEnabled, lastRecordAttempt != .distantPast else { return nil }
+        let elapsed = now.timeIntervalSince(lastRecordAttempt)
+        guard elapsed >= 0, elapsed < HistoryPersistence.sampleInterval else { return nil }
+        return HistoryPersistence.sampleInterval - elapsed
+    }
     func retry(retentionDays: Int? = nil) async {
         apply(await persistence.synchronize(now: clock.now, retentionDays: retentionDays ?? preferences.retentionDays))
     }

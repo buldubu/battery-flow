@@ -28,6 +28,18 @@ struct PowerFlowView: View {
                     Text("Waiting for fresh power readings. Showing the last known wattages briefly.")
                         .font(AppTypography.secondary).foregroundStyle(.secondary)
                 }
+                if monitor.thermalLevel.isElevated {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(monitor.thermalLevel.title).font(AppTypography.section)
+                            Text(monitor.thermalLevel.detail).font(AppTypography.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "thermometer.high")
+                    }
+                    .foregroundStyle(monitor.thermalLevel == .critical ? Color.red : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
                 PowerFlowDiagram(snapshot: monitor.snapshot,
                     isAnimating: panelVisible && preferences.animationsEnabled && !monitor.isLowPowerMode && monitor.snapshot.canAnimate)
                     .frame(height: 212)
@@ -119,8 +131,9 @@ struct PowerFlowView: View {
                           systemImage: "bolt.circle")
                     .help("Estimated energy left in the battery, measured in watt-hours.")
             }
-            let pausedLimit = snapshot.state == .paused && !snapshot.isStale ? snapshot.chargeLimitPercent : nil
-            if snapshot.energy != nil || snapshot.chargingTimeEstimate != nil || pausedLimit != nil {
+            let activeLimit = (snapshot.state == .paused || snapshot.state == .charging) && !snapshot.isStale
+                ? snapshot.chargeLimitPercent : nil
+            if snapshot.energy != nil || snapshot.chargingTimeEstimate != nil || activeLimit != nil {
                 HStack {
                     if let energy = snapshot.energy {
                         Label("\(ReadingFormat.wattHours(energy.fullWh)) at full charge", systemImage: "battery.100percent")
@@ -140,8 +153,9 @@ struct PowerFlowView: View {
                             Label("\(ReadingFormat.duration(minutes: charging.minutes)) until full", systemImage: "clock")
                                 .help("Time to full charge reported by macOS.")
                         }
-                    } else if let limit = pausedLimit {
-                        Label("\(limit)% charge limit", systemImage: "pause.circle")
+                    } else if let limit = activeLimit {
+                        Label("\(limit)% charge limit",
+                              systemImage: snapshot.state == .paused ? "pause.circle" : "bolt.circle")
                             .help("Active macOS charging limit while connected to power.")
                     }
                 }
