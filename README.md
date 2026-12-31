@@ -9,8 +9,10 @@ Battery Flow displays live power, charge, remaining energy, battery health, and 
 - Live power flow with charging, fully charged, paused, battery-only, and adapter-plus-battery states.
 - Battery condition, maximum capacity, cycles, and the dates of health readings reported by macOS.
 - **Remaining** shows estimated energy in watt-hours (Wh) alongside the capacity at full charge. On battery power, the time estimate assumes the current load stays constant. While charging, it shows macOS’s time until full charge, or an estimate to an active macOS charge limit while connected to power.
-- Interactive power and charge history with 1-, 7-, or 30-day retention, recorded averages/peaks, and CSV export.
-- Native Settings for appearance, menu-bar percentage, animation, history, and launch at login.
+- Interactive power and charge history with 1-, 7-, or 30-day retention, recorded averages/peaks, contiguous Wh energy totals, and CSV export.
+- Configurable menu-bar display: icon only, percentage, live watts, time remaining, or percentage and power.
+- Native Settings for appearance, menu-bar readout, Keep Awake & lid dimming, low-battery sleep guard, notifications, history, and launch at login.
+- Thermal pressure warnings (`ProcessInfo.thermalState`) in the power panel, Keep Awake menu, and optional notifications.
 - Validated readings, visible stale-data warnings, and recovery for partially damaged history files.
 - Local operation without accounts, analytics, or network telemetry.
 
@@ -29,9 +31,11 @@ Click the cup to start or stop a temporary `caffeinate` session. A filled cup me
 Right-click or Control-click the cup for sleep options.
 
 - **Keep Mac Awake** starts or stops the temporary session. Ordinary launches start with it off. The installer resumes an active session when updating the app.
+- **Keep Awake For** starts or updates a timed session (Indefinitely, 30 minutes, 1 hour, 2 hours, or 4 hours) with remaining time shown in the menu and tooltip.
 - **Keep Display On** also prevents display sleep during a session. This preference is on by default. Changes apply immediately. Uncheck it to let the display turn off normally.
-- **Keep Awake with Lid Closed** toggles the system-wide sleep override on battery and AC power. A checkmark means sleep is disabled, including while the lid is open and after quitting. Select it again to allow sleep. This undocumented setting can vary by Mac and macOS release. Turn it off before putting the Mac in a bag.
-- **Dim Display on Lid Close** sets the built-in display to 0% brightness when you close the lid and restores its previous brightness when you reopen it. It starts on by default and works independently of Keep Awake. External displays and sleep settings stay unchanged. Turn it off or quit Battery Flow to restore brightness early.
+- **Keep Awake with Lid Closed** toggles the system-wide sleep override on battery and AC power. A checkmark means sleep is disabled, including while the lid is open and after quitting. The cup badge also refreshes automatically on wake and external `pmset` changes. Select it again to allow sleep. This undocumented setting can vary by Mac and macOS release. Turn it off before putting the Mac in a bag.
+- **Dim Display on Lid Close** sets the built-in display to 0% brightness when you close the lid and restores its previous brightness after a short ambient-light settle window when you reopen it. It starts on by default and can optionally be limited in Settings to apply only when lid sleep is disabled. Manual brightness adjustments made before restore completes are preserved. External displays and sleep settings stay unchanged. Turn it off or quit Battery Flow to restore brightness early.
+- **Low-battery safety guard** (configurable in **Settings → Keep Awake**, 15% by default) automatically stops active Keep Awake sessions on battery power and re-enables lid sleep without prompting when Passwordless Lid Control is active.
 - **Apps Preventing Sleep** lists other processes requesting wakefulness when you open the menu. A detached session with no identifiable app appears as **Other Session**.
 
 Stopping a session or quitting releases only Battery Flow's own wake request. Other apps and the system-wide setting can keep your Mac awake even with an empty cup.
@@ -40,7 +44,7 @@ Stopping a session or quitting releases only Battery Flow's own wake request. Ot
 
 Only **Keep Awake with Lid Closed** needs administrator access. By default, macOS asks for approval each time you change it. Canceling leaves the setting unchanged. Battery Flow never stores a password or installs a background service.
 
-**Passwordless Lid Control** is optional and off by default. In **Settings → General → Keep Awake**, turn it on and approve the change once. This grants **any process running under your account** permission to enable or disable system sleep. The permission covers only `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`. It persists across app updates and deletion.
+**Passwordless Lid Control** is optional and off by default. In **Settings → Keep Awake → Permissions**, turn it on and approve the change once. This grants **any process running under your account** permission to enable or disable system sleep. The permission covers only `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`. It persists across app updates and deletion.
 
 To revoke the permission, turn the switch off before uninstalling. Revoking it leaves your current sleep setting unchanged. If you also want to restore normal sleep, uncheck **Keep Awake with Lid Closed** first. Existing rules created outside Battery Flow are honored and left untouched.
 
@@ -80,9 +84,10 @@ Open the menu-bar panel and choose **Settings…**, or press **Command-comma** w
 
 | Tab | Available settings |
 |---|---|
-| General | Launch at login, System/Light/Dark appearance, menu-bar percentage, optional passwordless lid control, flow animation, version/build |
+| General | Launch at login, System/Light/Dark appearance, menu-bar readout, flow animation, version/build |
+| Keep Awake | Keep display on, lid display dimming (and lid-sleep-only mode), low-battery safety guard, optional passwordless lid control |
 | History | Recording, retention, sample counts, retrying failed saves, clearing history |
-| Battery | Health and freshness, Refresh Health, Open Battery Settings |
+| Battery | Health and freshness, Refresh Health, Open Battery Settings, battery/power/thermal notifications |
 
 Defaults are System appearance, icon only, animation enabled, recording enabled, 30-day retention, and Power/24H history. Existing macOS login registration is preserved; new installations do not enable it automatically.
 
@@ -90,7 +95,7 @@ Pausing history recording keeps existing data within the retention period. Clear
 
 ## Data and privacy
 
-Expand **History** to inspect readings by hovering or dragging across the chart. Focus the chart and use Left/Right, or choose the previous/next buttons. Averaged chart points show their observation count and time span. Average and peak statistics use valid original observations, rather than averaged chart buckets; they describe recorded samples, not time-weighted energy use. Gaps remain visible.
+Expand **History** to inspect readings by hovering or dragging across the chart. Focus the chart and use Left/Right, or choose the previous/next buttons. Hovering clears when the pointer leaves; click/drag and keyboard selections stay pinned until Escape. Averaged chart points show their observation count and time span. Average and peak statistics use valid original observations, rather than averaged chart buckets; energy totals integrate only contiguous valid intervals and skip recording gaps. Gaps remain visible.
 
 The power chart uses positive values for power being supplied and negative values for consumption. Adapter input is above zero; Mac consumption is below zero. Battery charging appears below zero and discharge above zero, with explicit Charging, Discharging, or Idle inspection labels. This separates adapter input from Mac consumption when their wattages match.
 

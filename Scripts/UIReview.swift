@@ -129,6 +129,10 @@ final class AppModel: ObservableObject {
         ReviewDelegate.model = self
         monitor.start(observeSystem: false)
     }
+    func setKeepDisplayOn(_ enabled: Bool) {
+        preferences.awakeMode = enabled ? .display : .idle
+    }
+    func requestNotificationAccess() {}
     func select(_ scenario: ReviewScenario) async {
         monitor.stop()
         await reader.select(scenario)

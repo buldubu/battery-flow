@@ -69,6 +69,49 @@ struct KeepAwakeTests {
         for _ in 0..<100 where !notified { try await Task.sleep(for: .milliseconds(10)) }
         #expect(notified && session.pid == nil)
     }
+
+    @Test func timedSessionExpiresCleanlyAndPreservesTimerAcrossModeSwitch() async throws {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let clock = ManualPollingClock()
+        var spawned = 0
+        let session = AwakeSession(preferences: pref.value, clock: clock) { _ in
+            spawned += 1
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["10"]
+            return process
+        }
+        defer { session.stop() }
+        var expired = false
+        var unexpected = false
+        session.onSessionExpired = { expired = true }
+        session.onUnexpectedExit = { unexpected = true }
+
+        try session.start(duration: .minutes(30))
+        for _ in 0..<50 where clock.intervals.isEmpty { await Task.yield() }
+        #expect(session.isActive)
+        #expect(session.duration == .minutes(30))
+        #expect(session.remainingMinutes(at: clock.now) == 30)
+        #expect(clock.intervals == [1800])
+
+        // Switching mode mid-timer keeps the expiration time intact.
+        clock.advance(600)
+        #expect(session.remainingMinutes(at: clock.now) == 20)
+        try session.select(.idle)
+        #expect(spawned == 2)
+        #expect(session.remainingMinutes(at: clock.now) == 20)
+
+        // Switching duration while already running does not respawn caffeinate.
+        try session.start(duration: .minutes(60))
+        for _ in 0..<50 where clock.intervals != [3600] { await Task.yield() }
+        #expect(spawned == 2)
+        #expect(session.remainingMinutes(at: clock.now) == 60)
+
+        clock.advance(3600)
+        for _ in 0..<100 where !expired { await Task.yield() }
+        #expect(expired && !unexpected && !session.isActive && session.endsAt == nil)
+    }
 }
 
 struct SystemSleepTests {
@@ -169,6 +212,27 @@ struct SystemSleepTests {
     @Test func rejectsUnconfirmedSleepChange() async {
         let unchanged = SystemSleep { _, _, _ in Data("SleepDisabled 0".utf8) }
         await #expect(throws: SystemSleep.ChangeError.notVerified) { try await unchanged.setDisabled(true) }
+    }
+
+    @Test func allowSleepNoninteractivelyUsesPasswordlessSudoOnly() async {
+        let commands = CommandRecorder()
+        let allowed = SystemSleep { path, args, _ in
+            await commands.record([path] + args)
+            return path == "/usr/bin/pmset" ? Data("SleepDisabled 0".utf8) : Data()
+        }
+        #expect(await allowed.allowSleepNoninteractively())
+        #expect(await commands.rows == [
+            ["/usr/bin/sudo", "-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", "0"],
+            ["/usr/bin/pmset", "-g"]
+        ])
+
+        let deniedCommands = CommandRecorder()
+        let denied = SystemSleep { path, args, _ in
+            await deniedCommands.record([path] + args)
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        #expect(!(await denied.allowSleepNoninteractively()))
+        #expect(await deniedCommands.rows.map { $0[0] } == ["/usr/bin/sudo"])
     }
 }
 

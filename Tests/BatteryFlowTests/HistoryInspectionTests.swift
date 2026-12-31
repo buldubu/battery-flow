@@ -39,6 +39,37 @@ struct HistoryInspectionTests {
         #expect(summary.mac.peak == 30)
         #expect(summary.charge.average == 80)
         #expect(HistorySummary(points: []).mac.average == nil)
+        #expect(HistorySummary(points: []).macEnergyWh == nil)
+    }
+
+    @Test func summaryIntegratesContiguousEnergyAndSkipsSleepGaps() throws {
+        // 61 points at 60 s spacing = exactly 1.0 hour at 12 W Mac load (12.0 Wh) and -12 W battery discharge.
+        var segmentOne: [HistoryPoint] = (0...60).map { minute in
+            var point = historyPoint(at: testDate.addingTimeInterval(Double(minute) * 60))
+            point.externalConnected = false
+            point.adapterPowerWatts = 0
+            point.batteryPowerWatts = -12
+            point.systemPowerWatts = 12
+            return point
+        }
+        // After a 2-hour sleep gap (7200 s), 31 points at 60 s spacing = 0.5 hour at 10 W Mac load (+20 W charging).
+        let gapStart = testDate.addingTimeInterval(60 * 60 + 7200)
+        let segmentTwo: [HistoryPoint] = (0...30).map { minute in
+            var point = historyPoint(at: gapStart.addingTimeInterval(Double(minute) * 60))
+            point.externalConnected = true
+            point.adapterPowerWatts = 30
+            point.batteryPowerWatts = 20
+            point.systemPowerWatts = 10
+            return point
+        }
+        segmentOne.append(contentsOf: segmentTwo)
+        let summary = HistorySummary(points: segmentOne)
+        let macWh = try #require(summary.macEnergyWh)
+        let chargedWh = try #require(summary.batteryChargedWh)
+        let dischargedWh = try #require(summary.batteryDischargedWh)
+        #expect(abs(macWh - 17.0) < 0.001)       // 12 Wh + 5 Wh; 2-hour gap excluded
+        #expect(abs(chargedWh - 10.0) < 0.001)   // 20 W * 0.5 h
+        #expect(abs(dischargedWh - 12.0) < 0.001) // 12 W * 1.0 h
     }
 
     @Test func csvContainsRawObservationsInUTCWithStableColumnsAndMissingValues() throws {

@@ -45,11 +45,44 @@ struct HistorySummary {
     let count: Int
     let mac: MetricStatistics
     let charge: MetricStatistics
+    let macEnergyWh: Double?
+    let batteryChargedWh: Double?
+    let batteryDischargedWh: Double?
 
     init(points: [HistoryPoint]) {
         count = points.count
         mac = MetricStatistics(points.filter(\.powerIsConsistent).compactMap(\.systemPowerWatts))
         charge = MetricStatistics(points.compactMap { $0.chargePercent.flatMap { (0...100).contains($0) ? Double($0) : nil } })
+
+        // Integrate energy only across contiguous valid intervals (< 120 s) so sleep gaps never inflate totals.
+        let sorted = points.sorted { $0.timestamp < $1.timestamp }
+        var totalMac = 0.0
+        var hasMac = false
+        var totalCharged = 0.0
+        var totalDischarged = 0.0
+        var hasBattery = false
+        if sorted.count >= 2 {
+            for index in 1..<sorted.count {
+                let prev = sorted[index - 1]
+                let curr = sorted[index]
+                let dt = curr.timestamp.timeIntervalSince(prev.timestamp)
+                guard dt > 0, dt < 120, prev.powerIsConsistent, curr.powerIsConsistent else { continue }
+                let hours = dt / 3600.0
+                if let s0 = prev.systemPowerWatts, let s1 = curr.systemPowerWatts {
+                    totalMac += (s0 + s1) * 0.5 * hours
+                    hasMac = true
+                }
+                if let b0 = prev.batteryPowerWatts, let b1 = curr.batteryPowerWatts {
+                    let avg = (b0 + b1) * 0.5
+                    if avg > 0 { totalCharged += avg * hours }
+                    else if avg < 0 { totalDischarged += -avg * hours }
+                    hasBattery = true
+                }
+            }
+        }
+        macEnergyWh = hasMac ? totalMac : nil
+        batteryChargedWh = hasBattery ? totalCharged : nil
+        batteryDischargedWh = hasBattery ? totalDischarged : nil
     }
 }
 

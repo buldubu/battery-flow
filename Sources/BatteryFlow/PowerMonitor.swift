@@ -10,6 +10,7 @@ final class PowerMonitor: ObservableObject {
     @Published private(set) var health = BatteryHealthSnapshot()
     @Published private(set) var isRefreshingHealth = false
     @Published private(set) var isLowPowerMode = false
+    @Published private(set) var thermalLevel: ThermalLevel = .nominal
     let history: HistoryStore
     private let reader: any TelemetryReading
     private let healthReader: any HealthReading
@@ -51,9 +52,11 @@ final class PowerMonitor: ObservableObject {
         isRunning = true
         if observeSystem {
             isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+            thermalLevel = ThermalLevel(ProcessInfo.processInfo.thermalState)
             events = PowerEvents(onPowerChange: { [weak self] in self?.powerChanged() },
                 onBatteryUpdate: { [weak self] in self?.powerInformationChanged() },
                 onModeChange: { [weak self] in self?.setLowPowerMode(ProcessInfo.processInfo.isLowPowerModeEnabled) },
+                onThermalChange: { [weak self] in self?.setThermalLevel(ThermalLevel(ProcessInfo.processInfo.thermalState)) },
                 onSleep: { [weak self] in self?.setSleeping(true) },
                 onWake: { [weak self] in self?.setSleeping(false) })
         }
@@ -85,6 +88,11 @@ final class PowerMonitor: ObservableObject {
         guard isLowPowerMode != enabled else { return }
         isLowPowerMode = enabled
         reschedule()
+    }
+
+    func setThermalLevel(_ level: ThermalLevel) {
+        guard thermalLevel != level else { return }
+        thermalLevel = level
     }
 
     func setSleeping(_ asleep: Bool) {
@@ -217,6 +225,13 @@ final class PowerMonitor: ObservableObject {
             return min(normal, fast)
         }
         if let deadline = transitionUntil, clock.now < deadline { return min(normal, fast) }
+        // In hidden Low Power Mode (60s polling), a poll landing just under 60s skips history recording.
+        // Schedule a short catch-up rather than waiting another full 60s and creating a 120s graph gap.
+        if normal >= HistoryPersistence.sampleInterval,
+           let remaining = history.secondsUntilNextRecord(at: clock.now),
+           remaining <= 5 {
+            return remaining + 0.25
+        }
         return normal
     }
 
@@ -302,7 +317,9 @@ final class PowerEvents {
 
     private let state: State
 
-    init(onPowerChange: @escaping @MainActor () -> Void, onBatteryUpdate: @escaping @MainActor () -> Void, onModeChange: @escaping @MainActor () -> Void,
+    init(onPowerChange: @escaping @MainActor () -> Void, onBatteryUpdate: @escaping @MainActor () -> Void,
+         onModeChange: @escaping @MainActor () -> Void,
+         onThermalChange: @escaping @MainActor () -> Void = {},
          onSleep: @escaping @MainActor () -> Void, onWake: @escaping @MainActor () -> Void,
          powerNotificationCenter: CFNotificationCenter = CFNotificationCenterGetDarwinNotifyCenter()) {
         let state = State(onPowerChange: onPowerChange, onBatteryUpdate: onBatteryUpdate,
@@ -359,6 +376,7 @@ final class PowerEvents {
             }
         }
         observe(.default, name: .NSProcessInfoPowerStateDidChange, action: onModeChange)
+        observe(.default, name: ProcessInfo.thermalStateDidChangeNotification, action: onThermalChange)
         observe(NSWorkspace.shared.notificationCenter, name: NSWorkspace.willSleepNotification, action: onSleep)
         observe(NSWorkspace.shared.notificationCenter, name: NSWorkspace.didWakeNotification, action: onWake)
     }

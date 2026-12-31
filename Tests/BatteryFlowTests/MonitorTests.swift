@@ -175,6 +175,51 @@ struct MonitorTests {
         await awaitHealth(monitor)
         #expect(await healthReader.reads == 2)
     }
+
+    @Test @MainActor func lowPowerHiddenPollingCatchesUpInsteadOfCreatingTwoMinuteGap() async {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let clock = ManualPollingClock()
+        let history = HistoryStore(preferences: pref.value, files: MemoryHistoryFiles(), clock: clock)
+        let reader = MockTelemetryReader()
+        let monitor = PowerMonitor(history: history, reader: reader, healthReader: MockHealthReader(), clock: clock)
+        monitor.setLowPowerMode(true)
+        monitor.start(observeSystem: false)
+        defer { monitor.stop() }
+        for _ in 0..<100 where clock.intervals.isEmpty { await Task.yield() }
+        #expect(history.points.count == 1)
+        #expect(clock.intervals == [60])
+
+        // Simulate a poll waking 0.2 seconds early relative to the 60-second recording threshold.
+        clock.advance(59.8)
+        await monitor.refresh()
+        #expect(history.points.count == 1)
+        #expect(history.secondsUntilNextRecord(at: clock.now) != nil)
+        let remaining = history.secondsUntilNextRecord(at: clock.now) ?? 99
+        #expect(remaining > 0 && remaining < 0.5)
+
+        // Advancing past the 60s mark records cleanly without a 120s gap.
+        clock.advance(0.4)
+        await monitor.refresh()
+        #expect(history.points.count == 2)
+        let gap = history.points[1].timestamp.timeIntervalSince(history.points[0].timestamp)
+        #expect(gap >= 60 && gap < 62)
+    }
+
+    @Test @MainActor func thermalLevelOrdersSeverityAndUpdatesMonitor() {
+        #expect(ThermalLevel.nominal < .fair && ThermalLevel.fair < .serious && ThermalLevel.serious < .critical)
+        #expect(!ThermalLevel.nominal.isElevated && !ThermalLevel.fair.isElevated)
+        #expect(ThermalLevel.serious.isElevated && ThermalLevel.critical.isElevated)
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let history = HistoryStore(preferences: pref.value, files: MemoryHistoryFiles(), clock: FixedClock())
+        let monitor = PowerMonitor(history: history, reader: MockTelemetryReader(), healthReader: MockHealthReader(), clock: FixedClock())
+        #expect(monitor.thermalLevel == .nominal)
+        monitor.setThermalLevel(.serious)
+        #expect(monitor.thermalLevel == .serious)
+        monitor.setThermalLevel(.critical)
+        #expect(monitor.thermalLevel == .critical)
+    }
 }
 
 struct LiveIntegrationTests {

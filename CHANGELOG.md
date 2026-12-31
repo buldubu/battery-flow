@@ -2,17 +2,23 @@
 
 Versions 0.3.0–0.3.3 were distributed as local builds.
 
-## Unreleased
+## 0.5.0 — 2026-12-31
 
 ### Added
 
-- A separate menu-bar cup starts and stops a temporary Keep Awake session with one click. Right-click to choose whether to keep the display on, see sleep requests from other apps, or control the persistent sleep override for closed-lid use.
-- The lid control requests macOS approval by default. General settings include optional passwordless access for the two sleep commands.
-- **Dim Display on Lid Close** in the cup menu lowers the built-in display to 0% brightness on close and restores the previous level on open. It is on by default.
+- A separate menu-bar cup starts and stops a temporary Keep Awake session with one click. Right-click to choose timed sessions (30 minutes to 4 hours), choose whether to keep the display on, see sleep requests from other apps, or control the persistent sleep override for closed-lid use.
+- The lid control requests macOS approval by default. Keep Awake settings include optional passwordless access for the two sleep commands.
+- **Dim Display on Lid Close** in the cup menu and Keep Awake settings lowers the built-in display to 0% brightness on close and restores the previous level on open, with an optional mode to dim only when lid sleep is disabled.
+- **Low-battery safety guard** automatically stops active Keep Awake sessions at a configurable battery threshold (15% by default) and re-enables lid sleep without prompting when Passwordless Lid Control is active.
+- **Thermal pressure monitoring** via `ProcessInfo.thermalState` shows high/critical thermal warnings in the power panel and Keep Awake menu.
+- Configurable **menu bar display modes**: Icon Only, Percentage, Power (W), Time Remaining, or Percentage & Power.
+- **Native macOS notifications** (with hysteresis and cooldowns) for low battery, charge target reached, sustained high power draw, thermal pressure warnings, and low-battery sleep guard actions.
+- Contiguous time-integrated energy totals (Wh used, plus battery charged/discharged Wh in the tooltip) in the History summary, skipping sleep gaps.
 - Show charging time remaining while charging—automatically using macOS’s active charge limit while plugged in (via `powerd`’s readable charging policy without `sudo`) or macOS’s time-to-full estimate otherwise, and display the active charge limit when paused or in Battery Settings.
 
 ### Changed
 
+- Reorganize Settings into four tabs: General, Keep Awake, History, and Battery.
 - Replace Temperature with Remaining, showing estimated remaining energy, capacity at full charge, and runtime at the current discharge rate.
 - Remove the temperature chart and unit picker. Older readings remain available in CSV exports.
 - Move the raw battery percentage to the charge indicator tooltip.
@@ -20,6 +26,12 @@ Versions 0.3.0–0.3.3 were distributed as local builds.
 
 ### Fixed
 
+- Close a concurrency race in `BoundedCommand` between task cancellation and continuation attachment by synchronizing `continuation` and launch state under one lock.
+- Wait briefly on lid open in `LidBrightness` before restoring brightness so `corebrightnessd` wakes the ambient light sensor and avoids committing a 0-lux Auto-Brightness curve shift; preserve manual brightness adjustments made before restore completes.
+- Prevent false 2-minute history chart gaps during hidden Low Power Mode polling when a 60-second poll lands just under the 60-second recording threshold.
+- Avoid falling back to macOS’s 100% time-to-full estimate when charging at or below an active charge limit without live battery watts.
+- Refresh the Keep Awake lid-sleep badge automatically on wake and power-management configuration changes (`pmset` updates outside Battery Flow).
+- Clear unpinned hover selections cleanly when the pointer leaves the history chart while keeping keyboard and click/drag selections pinned.
 - Preserve continuous series and the 600-point bucketing limit for partial power telemetry, render isolated single-sample chart segments with points, and include dates on cross-midnight bucket spans.
 - Reset presentation caching and smoothing across sleep/wake cycles and telemetry read failures, clear stale transition flags, and omit power timestamps when all power channels are unavailable.
 - Observe `AppleSmartBattery` interest notifications directly so settled connected hidden polling returns to 30/60 seconds, and unregister `PowerEvents` observers safely on `deinit`.

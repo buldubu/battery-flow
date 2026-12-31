@@ -43,6 +43,41 @@ enum PowerState: String, Codable, Sendable {
 enum ReadingSource: String, Codable, Sendable { case reported, calculated, unavailable, legacy }
 enum PowerQuality: String, Codable, Sendable { case valid, partial, inconsistent, legacy }
 
+enum ThermalLevel: Int, Comparable, Sendable {
+    case nominal = 0, fair = 1, serious = 2, critical = 3
+
+    init(_ state: ProcessInfo.ThermalState) {
+        switch state {
+        case .nominal: self = .nominal
+        case .fair: self = .fair
+        case .serious: self = .serious
+        case .critical: self = .critical
+        @unknown default: self = .nominal
+        }
+    }
+
+    static func < (lhs: ThermalLevel, rhs: ThermalLevel) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    var isElevated: Bool { self >= .serious }
+
+    var title: String {
+        switch self {
+        case .nominal: "Normal"
+        case .fair: "Warm"
+        case .serious: "High Thermal Pressure"
+        case .critical: "Critical Thermal Pressure"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .nominal, .fair: ""
+        case .serious: "macOS is reducing performance due to heat. Consider lowering workload or allowing sleep."
+        case .critical: "Critical thermal pressure detected. Open the lid or allow sleep to let the Mac cool down."
+        }
+    }
+}
+
 struct PowerReading: Equatable, Sendable {
     var watts: Double?
     var source: ReadingSource
@@ -131,14 +166,18 @@ struct PowerSnapshot: Equatable, Sendable {
     }
     var chargingTimeEstimate: ChargingTimeEstimate? {
         guard state == .charging, !isStale, !isAwaitingPowerData, quality != .inconsistent else { return nil }
-        if let limit = chargeLimitPercent, (1...99).contains(limit),
-           let percent = chargePercent, percent < limit,
-           let watts = batteryPowerWatts, watts > 0.2, let energy {
-            let whNeeded = energy.fullWh * Double(limit - percent) / 100.0
-            let linearMinutes = max(1, Int((whNeeded / watts * 60).rounded()))
-            let minutes = timeToFullMinutes.map { min(linearMinutes, $0) } ?? linearMinutes
-            return ChargingTimeEstimate(minutes: minutes, targetPercent: limit,
-                                        fullChargeMinutes: timeToFullMinutes, isLinearEstimate: true)
+        if let limit = chargeLimitPercent, (1...99).contains(limit), let percent = chargePercent {
+            if percent < limit {
+                guard let watts = batteryPowerWatts, watts > 0.2, let energy else { return nil }
+                let whNeeded = energy.fullWh * Double(limit - percent) / 100.0
+                let linearMinutes = max(1, Int((whNeeded / watts * 60).rounded()))
+                let minutes = timeToFullMinutes.map { min(linearMinutes, $0) } ?? linearMinutes
+                return ChargingTimeEstimate(minutes: minutes, targetPercent: limit,
+                                            fullChargeMinutes: timeToFullMinutes, isLinearEstimate: true)
+            }
+            // At the limit (e.g., finishing top-off at 80%), avoid falsely showing time to 100%.
+            if percent == limit { return nil }
+            // Above the limit (e.g., Charge to Full Now), fall through to macOS's 100% estimate.
         }
         guard let fullMinutes = timeToFullMinutes, (1...14_400).contains(fullMinutes) else { return nil }
         return ChargingTimeEstimate(minutes: fullMinutes, targetPercent: 100,

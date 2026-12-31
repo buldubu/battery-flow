@@ -105,6 +105,38 @@ struct LidBrightnessTests {
         #expect(pref.value.brightnessBeforeLidClose == nil)
     }
 
+    @Test func shouldDimGatesDimmingAndPreservesManualBrightnessOverride() {
+        @MainActor final class Gate { var allowed = false }
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        let panel = Panel()
+        let gate = Gate()
+        let lid = LidBrightness(preferences: pref.value, display: panel.display, restoreDelay: .zero, shouldDim: { gate.allowed })
+        lid.apply(closed: true)
+        #expect(panel.writes.isEmpty)
+        #expect(pref.value.brightnessBeforeLidClose == nil)
+
+        gate.allowed = true
+        lid.apply(closed: true)
+        #expect(panel.writes == [0])
+        #expect(pref.value.brightnessBeforeLidClose == 0.625)
+
+        // Manual brightness adjustment made before restore completes is preserved.
+        panel.level = 0.35
+        lid.apply(closed: false)
+        #expect(panel.writes == [0])
+        #expect(panel.level == 0.35)
+        #expect(pref.value.brightnessBeforeLidClose == nil)
+
+        // Disabling shouldDim while dimmed restores brightness immediately on next check.
+        lid.apply(closed: true)
+        #expect(panel.writes == [0, 0])
+        gate.allowed = false
+        lid.apply(closed: true)
+        #expect(panel.writes == [0, 0, 0.35])
+        #expect(pref.value.brightnessBeforeLidClose == nil)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["BATTERYFLOW_LIVE_TEST"] == "1"))
     func canObserveLidAndReadBuiltInDisplay() throws {
         let pref = TestPreferences()

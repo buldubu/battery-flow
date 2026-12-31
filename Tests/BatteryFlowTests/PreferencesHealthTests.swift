@@ -173,4 +173,72 @@ struct PreferencesHealthTests {
         }
         #expect(Date().timeIntervalSince(start) < 1.5)
     }
+
+    @Test func boundedCommandHandlesPreCancelledAndRapidCancellationWithoutHanging() async {
+        let preCancelled = Task {
+            try await Task.sleep(for: .milliseconds(5))
+            return try await BoundedCommand.run(executable: "/bin/sleep", arguments: ["5"], timeout: 10)
+        }
+        preCancelled.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await preCancelled.value
+        }
+
+        for _ in 0..<15 {
+            let task = Task {
+                try await BoundedCommand.run(executable: "/bin/sleep", arguments: ["5"], timeout: 10)
+            }
+            task.cancel()
+            await #expect(throws: (any Error).self) {
+                _ = try await task.value
+            }
+        }
+    }
+
+    @Test @MainActor func menuBarReadoutMigrationAndSafetyNotificationPreferences() {
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        #expect(pref.value.menuBarReadout == .iconOnly)
+        #expect(!pref.value.dimOnlyWhenSleepDisabled)
+        #expect(pref.value.lowBatteryGuardEnabled)
+        #expect(pref.value.lowBatteryGuardPercent == 15)
+        #expect(!pref.value.notifyLowBattery)
+        #expect(pref.value.notifyLowBatteryPercent == 20)
+        #expect(!pref.value.notifyChargeTarget)
+        #expect(pref.value.notifyChargeTargetPercent == 80)
+        #expect(!pref.value.notifyHighPower)
+        #expect(pref.value.notifyHighPowerWatts == 25)
+        #expect(pref.value.notifyThermalWarning)
+
+        // Legacy showPercentage=true migrates to .percentage when menuBarReadout is absent.
+        pref.defaults.removeObject(forKey: "menuBarReadout")
+        pref.defaults.set(true, forKey: "showPercentage")
+        let migrated = AppPreferences(defaults: pref.defaults)
+        #expect(migrated.menuBarReadout == .percentage)
+        #expect(migrated.showPercentage)
+
+        migrated.menuBarReadout = .percentageAndPower
+        migrated.dimOnlyWhenSleepDisabled = true
+        migrated.lowBatteryGuardEnabled = false
+        migrated.setLowBatteryGuardPercent(25)
+        migrated.setLowBatteryGuardPercent(99) // rejected
+        migrated.notifyLowBattery = true
+        migrated.setNotifyLowBatteryPercent(15)
+        migrated.notifyChargeTarget = true
+        migrated.setNotifyChargeTargetPercent(90)
+        migrated.notifyHighPower = true
+        migrated.setNotifyHighPowerWatts(30)
+        migrated.notifyThermalWarning = false
+
+        let restored = AppPreferences(defaults: pref.defaults)
+        #expect(restored.menuBarReadout == .percentageAndPower)
+        #expect(restored.showPercentage)
+        #expect(restored.dimOnlyWhenSleepDisabled)
+        #expect(!restored.lowBatteryGuardEnabled)
+        #expect(restored.lowBatteryGuardPercent == 25)
+        #expect(restored.notifyLowBattery && restored.notifyLowBatteryPercent == 15)
+        #expect(restored.notifyChargeTarget && restored.notifyChargeTargetPercent == 90)
+        #expect(restored.notifyHighPower && restored.notifyHighPowerWatts == 30)
+        #expect(!restored.notifyThermalWarning)
+    }
 }

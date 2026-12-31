@@ -16,57 +16,134 @@ enum AwakeMode: String, CaseIterable {
     }
 }
 
+enum AwakeDuration: Equatable, Hashable, Sendable {
+    case indefinite
+    case minutes(Int)
+
+    static let presets: [AwakeDuration] = [.indefinite, .minutes(30), .minutes(60), .minutes(120), .minutes(240)]
+
+    var seconds: TimeInterval? {
+        switch self {
+        case .indefinite: nil
+        case let .minutes(count): count > 0 ? TimeInterval(count * 60) : nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .indefinite:
+            return "Indefinitely"
+        case let .minutes(count):
+            if count < 60 { return "\(count) Minutes" }
+            let hours = count / 60
+            return hours == 1 ? "1 Hour" : "\(hours) Hours"
+        }
+    }
+}
+
 @MainActor
 final class AwakeSession {
     private let preferences: AppPreferences
+    private let clock: any MonitorClock
     private let makeProcess: (AwakeMode) -> Process
     private var process: Process?
+    private var runningMode: AwakeMode?
+    private var timerTask: Task<Void, Never>?
+    private(set) var duration: AwakeDuration = .indefinite
+    private(set) var endsAt: Date?
     var onUnexpectedExit: (() -> Void)?
+    var onSessionExpired: (() -> Void)?
 
     var mode: AwakeMode { preferences.awakeMode }
     var isActive: Bool { process?.isRunning == true }
     var pid: Int32? { process?.processIdentifier }
 
-    init(preferences: AppPreferences, makeProcess: @escaping (AwakeMode) -> Process = { mode in
+    init(preferences: AppPreferences, clock: any MonitorClock = SystemMonitorClock(),
+         makeProcess: @escaping (AwakeMode) -> Process = { mode in
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
         child.arguments = mode.arguments
         return child
     }) {
         self.preferences = preferences
+        self.clock = clock
         self.makeProcess = makeProcess
     }
 
     func toggle() throws {
         if isActive { stop() }
-        else { try start(mode) }
+        else { try start(duration: .indefinite) }
+    }
+
+    func start(duration newDuration: AwakeDuration = .indefinite) throws {
+        if !isActive || runningMode != mode {
+            try launch(mode)
+        }
+        scheduleExpiration(for: newDuration)
     }
 
     func select(_ newMode: AwakeMode) throws {
-        guard newMode != mode else { return }
-        if isActive { try start(newMode) }
+        guard newMode != mode || (isActive && runningMode != newMode) else { return }
+        if isActive { try launch(newMode) }
         preferences.awakeMode = newMode
     }
 
+    func remainingMinutes(at now: Date? = nil) -> Int? {
+        guard isActive, let endsAt else { return nil }
+        let remaining = endsAt.timeIntervalSince(now ?? clock.now)
+        guard remaining > 0 else { return 0 }
+        return Int(ceil(remaining / 60))
+    }
+
     func stop() {
+        timerTask?.cancel()
+        timerTask = nil
+        endsAt = nil
+        duration = .indefinite
+        runningMode = nil
         let previous = process
         process = nil
         if let previous, previous.isRunning { previous.terminate() }
     }
 
-    private func start(_ mode: AwakeMode) throws {
+    private func launch(_ mode: AwakeMode) throws {
         let child = makeProcess(mode)
         child.terminationHandler = { [weak self] finished in
             Task { @MainActor in
                 guard let self, self.process === finished else { return }
+                self.timerTask?.cancel()
+                self.timerTask = nil
+                self.endsAt = nil
+                self.duration = .indefinite
+                self.runningMode = nil
                 self.process = nil
                 self.onUnexpectedExit?()
             }
         }
         // A failed replacement must leave the current session and preference intact.
         try child.run()
-        stop()
+        let previous = process
         process = child
+        runningMode = mode
+        if let previous, previous.isRunning { previous.terminate() }
+    }
+
+    private func scheduleExpiration(for newDuration: AwakeDuration) {
+        timerTask?.cancel()
+        timerTask = nil
+        duration = newDuration
+        guard let seconds = newDuration.seconds else {
+            endsAt = nil
+            return
+        }
+        endsAt = clock.now.addingTimeInterval(seconds)
+        let clock = self.clock
+        timerTask = Task { [weak self] in
+            do { try await clock.sleep(seconds: seconds) } catch { return }
+            guard let self, !Task.isCancelled, self.isActive else { return }
+            self.stop()
+            self.onSessionExpired?()
+        }
     }
 }
 
@@ -108,6 +185,13 @@ struct SystemSleep: Sendable {
             try await LidPermissions(run: run).changeSleep(disabled)
         }
         guard await self.disabled() == disabled else { throw ChangeError.notVerified }
+    }
+
+    /// Attempts to re-enable system sleep using only passwordless sudo without prompting.
+    func allowSleepNoninteractively() async -> Bool {
+        let arguments = ["-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", "0"]
+        guard (try? await run("/usr/bin/sudo", arguments, 5)) != nil else { return false }
+        return await disabled() == false
     }
 }
 

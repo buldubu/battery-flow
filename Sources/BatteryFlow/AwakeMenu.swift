@@ -1,22 +1,44 @@
 import AppKit
+import Combine
+
+struct LowBatteryGuardAction: Equatable, Sendable {
+    var stoppedSession: Bool
+    var reenabledSystemSleep: Bool
+    var systemSleepRemainsDisabled: Bool
+    var tookAction: Bool { stoppedSession || reenabledSystemSleep || systemSleepRemainsDisabled }
+}
 
 @MainActor
-final class AwakeMenu: NSObject {
+final class AwakeMenu: NSObject, ObservableObject {
+    @Published private(set) var lidSleepDisabled = false
+    @Published private(set) var isSessionActive = false
+    @Published private(set) var sessionEndsAt: Date?
+    var thermalLevel: ThermalLevel = .nominal { didSet { updateIcon() } }
+    var isLidDimmingAvailable: Bool { lidBrightness != nil }
+    var isLidClosed: Bool? { lidBrightness?.isLidClosed }
+
+    private let preferences: AppPreferences
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let session: AwakeSession
-    private let lidBrightness: LidBrightness?
-    private let systemSleep = SystemSleep()
+    private var lidBrightness: LidBrightness?
+    private let systemSleep: SystemSleep
+    private var sleepObserver: SystemSleepObserver?
+    private var subscriptions = Set<AnyCancellable>()
     private var showingMenu = false
     private var changingSleep = false
-    private var lidSleepDisabled = false
 
-    init(preferences: AppPreferences) {
+    init(preferences: AppPreferences, systemSleep: SystemSleep = SystemSleep()) {
+        self.preferences = preferences
+        self.systemSleep = systemSleep
         session = AwakeSession(preferences: preferences)
+        super.init()
         lidBrightness = DisplayBrightness.builtIn.flatMap { display in
-            let brightness = LidBrightness(preferences: preferences, display: display)
+            let brightness = LidBrightness(preferences: preferences, display: display, shouldDim: { [weak self] in
+                guard let self else { return true }
+                return !self.preferences.dimOnlyWhenSleepDisabled || self.lidSleepDisabled
+            })
             return brightness.start() ? brightness : nil
         }
-        super.init()
         item.autosaveName = "BatteryFlowKeepAwake"
         item.button?.target = self
         item.button?.action = #selector(clicked)
@@ -28,10 +50,22 @@ final class AwakeMenu: NSObject {
             }
         ])
         session.onUnexpectedExit = { [weak self] in
-            self?.updateIcon()
+            self?.syncSessionState()
             self?.showError("Keep Awake ended unexpectedly.")
         }
-        updateIcon()
+        session.onSessionExpired = { [weak self] in
+            self?.syncSessionState()
+        }
+        preferences.$dimOnLidClose.dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.lidBrightness?.recheck(immediate: true) }
+        }.store(in: &subscriptions)
+        preferences.$dimOnlyWhenSleepDisabled.dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.lidBrightness?.recheck(immediate: true) }
+        }.store(in: &subscriptions)
+        sleepObserver = SystemSleepObserver { [weak self] in
+            Task { @MainActor [weak self] in await self?.refreshLidSleepStatus() }
+        }
+        syncSessionState()
         Task { @MainActor [weak self] in await self?.refreshLidSleepStatus() }
         if CommandLine.arguments.contains("--keep-awake") {
             Task { @MainActor [weak self] in self?.toggleSession() }
@@ -39,22 +73,68 @@ final class AwakeMenu: NSObject {
     }
 
     func stop() {
+        sleepObserver?.stop()
+        sleepObserver = nil
         lidBrightness?.stop()
         session.stop()
+        syncSessionState()
     }
 
-    private func refreshLidSleepStatus() async {
+    func setKeepDisplayOn(_ enabled: Bool) {
+        do { try session.select(enabled ? .display : .idle) }
+        catch { showError("Could not change the display setting. \(error.localizedDescription)") }
+        syncSessionState()
+    }
+
+    func refreshLidSleepStatus() async {
         if let disabled = await systemSleep.disabled() {
+            let changed = lidSleepDisabled != disabled
             lidSleepDisabled = disabled
+            if changed { lidBrightness?.recheck(immediate: true) }
             updateIcon()
         }
+    }
+
+    func enforceLowBatteryGuard() async -> LowBatteryGuardAction {
+        let wasActive = session.isActive
+        if wasActive {
+            session.stop()
+            syncSessionState()
+        }
+        let currentDisabled = await systemSleep.disabled() ?? lidSleepDisabled
+        lidSleepDisabled = currentDisabled
+        var reenabled = false
+        var remainsDisabled = false
+        if currentDisabled {
+            if await systemSleep.allowSleepNoninteractively() {
+                lidSleepDisabled = false
+                reenabled = true
+                lidBrightness?.recheck(immediate: true)
+            } else {
+                remainsDisabled = true
+            }
+        }
+        updateIcon()
+        return LowBatteryGuardAction(
+            stoppedSession: wasActive,
+            reenabledSystemSleep: reenabled,
+            systemSleepRemainsDisabled: remainsDisabled
+        )
+    }
+
+    private func syncSessionState() {
+        isSessionActive = session.isActive
+        sessionEndsAt = session.endsAt
+        updateIcon()
     }
 
     private func updateIcon() {
         guard let button = item.button else { return }
         let active = session.isActive
+        let timerNote = session.remainingMinutes().map { ", \(ReadingFormat.duration(minutes: $0)) left" } ?? ""
         let lidNote = lidSleepDisabled ? ", lid sleep disabled system-wide" : ""
-        let label = "Battery Flow Keep Awake, \(active ? "on" : "off")\(lidNote)"
+        let thermalNote = thermalLevel.isElevated ? ", \(thermalLevel.title.lowercased())" : ""
+        let label = "Battery Flow Keep Awake, \(active ? "on" : "off")\(timerNote)\(lidNote)\(thermalNote)"
         let help = lidSleepDisabled
             ? "System sleep is disabled even with the lid closed. Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
             : "Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
@@ -102,13 +182,18 @@ final class AwakeMenu: NSObject {
     @objc private func toggleSession() {
         do { try session.toggle() }
         catch { showError("Could not start Keep Awake. \(error.localizedDescription)") }
-        updateIcon()
+        syncSessionState()
+    }
+
+    @objc private func selectDuration(_ sender: NSMenuItem) {
+        guard let duration = sender.representedObject as? AwakeDuration else { return }
+        do { try session.start(duration: duration) }
+        catch { showError("Could not start Keep Awake. \(error.localizedDescription)") }
+        syncSessionState()
     }
 
     @objc private func toggleDisplay() {
-        do { try session.select(session.mode == .display ? .idle : .display) }
-        catch { showError("Could not change the display setting. \(error.localizedDescription)") }
-        updateIcon()
+        setKeepDisplayOn(session.mode != .display)
     }
 
     @objc private func toggleLidBrightness() {
@@ -129,6 +214,7 @@ final class AwakeMenu: NSObject {
             let resolvedDisabled = await disabled
             if let resolvedDisabled, resolvedDisabled != lidSleepDisabled {
                 lidSleepDisabled = resolvedDisabled
+                lidBrightness?.recheck(immediate: true)
                 updateIcon()
             }
             let menu = makeMenu(disabled: resolvedDisabled, external: await external)
@@ -149,8 +235,26 @@ final class AwakeMenu: NSObject {
             return row
         }
 
-        add("Keep Mac Awake", symbol: "cup.and.saucer", action: #selector(toggleSession))
-            .state = session.isActive ? .on : .off
+        if thermalLevel.isElevated {
+            let thermal = add(thermalLevel.title, symbol: "exclamationmark.triangle.fill")
+            let note = lidSleepDisabled ? "Consider allowing sleep or opening the lid" : "macOS is throttling due to heat"
+            if #available(macOS 14.4, *) { thermal.subtitle = note }
+            else { thermal.toolTip = note }
+            menu.addItem(.separator())
+        }
+
+        let awake = add("Keep Mac Awake", symbol: "cup.and.saucer", action: #selector(toggleSession))
+        awake.state = session.isActive ? .on : .off
+        if let minutes = session.remainingMinutes() {
+            let note = "\(ReadingFormat.duration(minutes: minutes)) remaining"
+            if #available(macOS 14.4, *) { awake.subtitle = note }
+            else { awake.toolTip = note }
+        }
+
+        let durationRow = add("Keep Awake For", symbol: "timer")
+        durationRow.submenu = durationMenu()
+        durationRow.isEnabled = true
+
         let display = add("Keep Display On", symbol: "display", action: #selector(toggleDisplay))
         display.state = session.mode == .display ? .on : .off
         display.toolTip = "Keep the display on while Keep Awake is active."
@@ -170,7 +274,13 @@ final class AwakeMenu: NSObject {
         if let lidBrightness {
             let row = add("Dim Display on Lid Close", symbol: "sun.min", action: #selector(toggleLidBrightness))
             row.state = lidBrightness.enabled ? .on : .off
-            row.toolTip = "Set the built-in display to 0% brightness when the lid closes and restore it when it opens."
+            if preferences.dimOnlyWhenSleepDisabled {
+                let note = "Only when lid sleep is disabled"
+                if #available(macOS 14.4, *) { row.subtitle = note }
+                else { row.toolTip = note }
+            } else {
+                row.toolTip = "Set the built-in display to 0% brightness when the lid closes and restore it when it opens."
+            }
         } else {
             add("Lid Dimming Unavailable", symbol: "sun.min")
         }
@@ -180,6 +290,17 @@ final class AwakeMenu: NSObject {
             row.isEnabled = true
         } else if external == nil {
             add("Other Apps Unavailable", symbol: "square.stack.3d.up")
+        }
+        return menu
+    }
+
+    private func durationMenu() -> NSMenu {
+        let menu = NSMenu(title: "Keep Awake For")
+        for preset in AwakeDuration.presets {
+            let row = menu.addItem(withTitle: preset.title, action: #selector(selectDuration(_:)), keyEquivalent: "")
+            row.target = self
+            row.representedObject = preset
+            row.state = session.isActive && session.duration == preset ? .on : .off
         }
         return menu
     }
@@ -214,6 +335,7 @@ final class AwakeMenu: NSObject {
             do {
                 try await systemSleep.setDisabled(disabled)
                 lidSleepDisabled = disabled
+                lidBrightness?.recheck(immediate: true)
                 updateIcon()
             } catch is CancellationError { return }
             catch {
@@ -231,6 +353,70 @@ final class AwakeMenu: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
+}
+
+/// Watches wake and power-management config notifications so external `pmset` changes update the badge.
+@MainActor
+private final class SystemSleepObserver {
+    nonisolated private static let configNotification = "com.apple.system.powermanagement.powermanagementconfig"
+
+    private final class State: @unchecked Sendable {
+        let lock = NSLock()
+        let onChange: @MainActor () -> Void
+        let center: CFNotificationCenter
+        var wakeToken: NSObjectProtocol?
+        var stopped = false
+
+        init(onChange: @escaping @MainActor () -> Void, center: CFNotificationCenter) {
+            self.onChange = onChange
+            self.center = center
+        }
+
+        var isStopped: Bool { lock.withLock { stopped } }
+
+        func stop() {
+            let token = lock.withLock { () -> NSObjectProtocol? in
+                guard !stopped else { return nil }
+                stopped = true
+                let existing = wakeToken
+                wakeToken = nil
+                return existing
+            }
+            CFNotificationCenterRemoveObserver(center, Unmanaged.passUnretained(self).toOpaque(),
+                                               CFNotificationName(SystemSleepObserver.configNotification as CFString), nil)
+            if let token { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        }
+    }
+
+    private let state: State
+
+    init(onChange: @escaping @MainActor () -> Void,
+         center: CFNotificationCenter = CFNotificationCenterGetDarwinNotifyCenter()) {
+        let state = State(onChange: onChange, center: center)
+        self.state = state
+        let context = Unmanaged.passUnretained(state).toOpaque()
+        CFNotificationCenterAddObserver(center, context, { _, context, _, _, _ in
+            guard let context else { return }
+            let state = Unmanaged<State>.fromOpaque(context).takeUnretainedValue()
+            guard !state.isStopped else { return }
+            Task { @MainActor in
+                guard !state.isStopped else { return }
+                state.onChange()
+            }
+        }, Self.configNotification as CFString, nil, .deliverImmediately)
+        state.wakeToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak state] _ in
+            guard let state, !state.isStopped else { return }
+            Task { @MainActor in
+                guard !state.isStopped else { return }
+                state.onChange()
+            }
+        }
+    }
+
+    deinit { state.stop() }
+    func stop() { state.stop() }
 }
 
 private extension SleepRequest {

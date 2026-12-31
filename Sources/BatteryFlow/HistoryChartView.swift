@@ -6,6 +6,7 @@ struct HistoryChartView: View {
     @ObservedObject var preferences: AppPreferences
     @ObservedObject var exporter: HistoryExportController
     @State private var selectedID: UUID?
+    @State private var selectionPinned = false
 
     var body: some View {
         let data = store.chartSamples(in: preferences.historyRange)
@@ -72,7 +73,7 @@ struct HistoryChartView: View {
                         if direction == .left { moveSelection(-1, in: samples) }
                         if direction == .right { moveSelection(1, in: samples) }
                     }
-                    .onExitCommand { selectedID = nil }
+                    .onExitCommand { selectedID = nil; selectionPinned = false }
                     .accessibilityHint("Use the left and right arrow keys to inspect recorded readings.")
                 inspection(selected, samples: samples)
             }
@@ -80,6 +81,7 @@ struct HistoryChartView: View {
                 Text(summaryText(summary))
                     .font(AppTypography.secondary).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(summaryHelp(summary))
                 Spacer(minLength: 8)
                 Button(exporter.isExporting ? "Exporting…" : "Export CSV…") {
                     exporter.export(store.observations(in: preferences.historyRange), range: preferences.historyRange)
@@ -95,8 +97,8 @@ struct HistoryChartView: View {
         .font(AppTypography.body)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Historical \(preferences.historyMetric.rawValue.lowercased()) graph for \(preferences.historyRange.rawValue)")
-        .onChange(of: preferences.historyRange) { _ in selectedID = nil }
-        .onChange(of: preferences.historyMetric) { _ in selectedID = nil }
+        .onChange(of: preferences.historyRange) { _ in selectedID = nil; selectionPinned = false }
+        .onChange(of: preferences.historyMetric) { _ in selectedID = nil; selectionPinned = false }
     }
 
     private func hasMeasurement(_ sample: ChartSample) -> Bool {
@@ -112,11 +114,16 @@ struct HistoryChartView: View {
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onContinuousHover { phase in
-                        if case let .active(location) = phase {
+                        switch phase {
+                        case let .active(location):
+                            selectionPinned = false
                             select(at: location, proxy: proxy, frame: frame, samples: samples)
+                        case .ended:
+                            if !selectionPinned { selectedID = nil }
                         }
                     }
                     .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                        selectionPinned = true
                         select(at: value.location, proxy: proxy, frame: frame, samples: samples)
                     })
                 if let selected, let x = proxy.position(forX: selected.timestamp) {
@@ -136,6 +143,7 @@ struct HistoryChartView: View {
 
     private func moveSelection(_ offset: Int, in samples: [ChartSample]) {
         guard !samples.isEmpty else { return }
+        selectionPinned = true
         if let index = samples.firstIndex(where: { $0.id == selectedID }) {
             selectedID = samples[min(max(index + offset, 0), samples.count - 1)].id
         } else {
@@ -202,7 +210,22 @@ struct HistoryChartView: View {
             case .charge: value == nil ? "—" : decimal(value) + "%"
             }
         }
-        return "\(summary.count.formatted()) observations · \(label) average \(format(values.average)) · peak \(format(values.peak))"
+        var text = "\(summary.count.formatted()) observations · \(label) avg \(format(values.average)) · peak \(format(values.peak))"
+        if preferences.historyMetric == .power, let energy = summary.macEnergyWh {
+            text += " · \(ReadingFormat.wattHours(energy)) used"
+        }
+        return text
+    }
+
+    private func summaryHelp(_ summary: HistorySummary) -> String {
+        guard preferences.historyMetric == .power else {
+            return "Average and peak charge across recorded observations in the selected range."
+        }
+        var parts = ["Averages and peaks use valid original observations. Energy integrates contiguous recorded intervals and skips sleep gaps."]
+        if let charged = summary.batteryChargedWh, let discharged = summary.batteryDischargedWh {
+            parts.append("Battery: +\(ReadingFormat.wattHours(charged)) charged, −\(ReadingFormat.wattHours(discharged)) discharged.")
+        }
+        return parts.joined(separator: " ")
     }
 
     private func legend(_ title: String, color: Color) -> some View {
