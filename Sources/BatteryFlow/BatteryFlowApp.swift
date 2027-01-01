@@ -22,10 +22,17 @@ final class AppModel: ObservableObject {
         loginController = LaunchAtLoginController()
         let awake = AwakeMenu(preferences: preferences)
         awakeMenu = awake
-        alerts = BatteryAlertCoordinator(preferences: preferences) { [weak awake] in
-            await awake?.enforceLowBatteryGuard()
-                ?? LowBatteryGuardAction(stoppedSession: false, reenabledSystemSleep: false, systemSleepRemainsDisabled: false)
-        }
+        alerts = BatteryAlertCoordinator(
+            preferences: preferences,
+            enforceLowBatteryGuard: { [weak awake] in
+                await awake?.enforceLowBatteryGuard()
+                    ?? LowBatteryGuardAction(stoppedSession: false, reenabledSystemSleep: false, systemSleepRemainsDisabled: false)
+            },
+            restoreLowBatteryGuard: { [weak awake] now in
+                await awake?.restoreAfterLowBatteryGuard(now: now)
+                    ?? LowBatteryRestoreAction(restoredSession: false, restoredSystemSleep: false, systemSleepRestoreFailed: false)
+            }
+        )
         AppDelegate.model = self
 
         monitor.$snapshot.dropFirst().sink { [weak self] snapshot in

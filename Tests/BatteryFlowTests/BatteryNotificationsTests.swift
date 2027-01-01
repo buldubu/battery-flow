@@ -139,4 +139,59 @@ struct BatteryNotificationsTests {
         await coordinator.evaluate(snapshot: snap, thermalLevel: .critical, lidSleepDisabled: true, isLidClosed: true, now: testDate)
         #expect(await delivery.alerts.count == 2)
     }
+
+    @Test func lowBatteryGuardAutoRestoresWhenPluggedInAboveThreshold() async {
+        @MainActor final class GuardHarness {
+            var guardCalls = 0
+            var restoreCalls = 0
+            var guardAction = LowBatteryGuardAction(stoppedSession: true, reenabledSystemSleep: true, systemSleepRemainsDisabled: false)
+            var restoreAction = LowBatteryRestoreAction(restoredSession: true, restoredSystemSleep: true, systemSleepRestoreFailed: false)
+        }
+        let pref = TestPreferences()
+        defer { pref.cleanup() }
+        pref.value.lowBatteryGuardEnabled = true
+        pref.value.setLowBatteryGuardPercent(15)
+        let delivery = FakeNotificationDelivery()
+        let harness = GuardHarness()
+        let coordinator = BatteryAlertCoordinator(
+            preferences: pref.value,
+            delivery: delivery,
+            enforceLowBatteryGuard: {
+                harness.guardCalls += 1
+                return harness.guardAction
+            },
+            restoreLowBatteryGuard: { _ in
+                harness.restoreCalls += 1
+                return harness.restoreAction
+            }
+        )
+
+        // 1. Trigger guard on battery at 15%.
+        let lowBattery = PowerSnapshot(state: .onBattery, chargePercent: 15, externalConnected: false)
+        await coordinator.evaluate(snapshot: lowBattery, thermalLevel: .nominal, lidSleepDisabled: true, isLidClosed: false, now: testDate)
+        #expect(harness.guardCalls == 1 && harness.restoreCalls == 0)
+
+        // 2. Plug in while still at or below 15%: must wait until strictly above 15%.
+        let pluggedAt14 = PowerSnapshot(state: .charging, chargePercent: 14, externalConnected: true)
+        let pluggedAt15 = PowerSnapshot(state: .charging, chargePercent: 15, externalConnected: true)
+        await coordinator.evaluate(snapshot: pluggedAt14, thermalLevel: .nominal, lidSleepDisabled: false, isLidClosed: false, now: testDate)
+        await coordinator.evaluate(snapshot: pluggedAt15, thermalLevel: .nominal, lidSleepDisabled: false, isLidClosed: false, now: testDate)
+        #expect(harness.restoreCalls == 0)
+
+        // 3. Climbing to 16% on charger restores once and notifies.
+        let pluggedAt16 = PowerSnapshot(state: .charging, chargePercent: 16, externalConnected: true)
+        await coordinator.evaluate(snapshot: pluggedAt16, thermalLevel: .nominal, lidSleepDisabled: false, isLidClosed: false, now: testDate)
+        await coordinator.evaluate(snapshot: pluggedAt16, thermalLevel: .nominal, lidSleepDisabled: false, isLidClosed: false, now: testDate.addingTimeInterval(60))
+        #expect(harness.restoreCalls == 1)
+        let alerts = await delivery.alerts
+        #expect(alerts.count == 2)
+        #expect(alerts[1].title == "Keep Awake Restored at 16%")
+        #expect(alerts[1].body.contains("closed-lid sleep override"))
+
+        // 4. If guard took no restorable action, plugging in above threshold must not restore anything.
+        harness.guardAction = LowBatteryGuardAction(stoppedSession: false, reenabledSystemSleep: false, systemSleepRemainsDisabled: false)
+        await coordinator.evaluate(snapshot: lowBattery, thermalLevel: .nominal, lidSleepDisabled: false, isLidClosed: false, now: testDate)
+        await coordinator.evaluate(snapshot: pluggedAt16, thermalLevel: .nominal, lidSleepDisabled: false, isLidClosed: false, now: testDate)
+        #expect(harness.guardCalls == 2 && harness.restoreCalls == 1)
+    }
 }

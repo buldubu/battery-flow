@@ -2,6 +2,12 @@
 
 Versions 0.3.0–0.3.3 were distributed as local builds.
 
+## 0.5.1 — 2027-01-01
+
+### Added
+
+- Automatically restore Keep Awake sessions (preserving remaining time on unexpired timed sessions) and passwordless closed-lid sleep override once plugged into power and charged above the low-battery safety guard threshold.
+
 ## 0.5.0 — 2026-12-31
 
 ### Added

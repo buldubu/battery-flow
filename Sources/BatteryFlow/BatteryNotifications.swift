@@ -54,8 +54,10 @@ final class BatteryAlertCoordinator {
     private let preferences: AppPreferences
     private let delivery: any NotificationDelivering
     private let enforceLowBatteryGuard: @MainActor () async -> LowBatteryGuardAction
+    private let restoreLowBatteryGuard: @MainActor (Date) async -> LowBatteryRestoreAction
 
     private var lowBatteryGuardTriggered = false
+    private var pendingLowBatteryRestore = false
     private var lowBatteryAlertSent = false
     private var sawBelowChargeTarget = false
     private var chargeTargetAlertSent = false
@@ -65,10 +67,14 @@ final class BatteryAlertCoordinator {
 
     init(preferences: AppPreferences,
          delivery: any NotificationDelivering = SystemNotificationDelivery(),
-         enforceLowBatteryGuard: @escaping @MainActor () async -> LowBatteryGuardAction) {
+         enforceLowBatteryGuard: @escaping @MainActor () async -> LowBatteryGuardAction,
+         restoreLowBatteryGuard: @escaping @MainActor (Date) async -> LowBatteryRestoreAction = { _ in
+             LowBatteryRestoreAction(restoredSession: false, restoredSystemSleep: false, systemSleepRestoreFailed: false)
+         }) {
         self.preferences = preferences
         self.delivery = delivery
         self.enforceLowBatteryGuard = enforceLowBatteryGuard
+        self.restoreLowBatteryGuard = restoreLowBatteryGuard
     }
 
     func requestAuthorizationIfNeeded() async {
@@ -79,7 +85,7 @@ final class BatteryAlertCoordinator {
                   lidSleepDisabled: Bool, isLidClosed: Bool?, now: Date) async {
         await evaluateThermal(thermalLevel: thermalLevel, lidSleepDisabled: lidSleepDisabled, isLidClosed: isLidClosed)
         guard !snapshot.isStale else { return }
-        await evaluateLowBatteryGuard(snapshot: snapshot)
+        await evaluateLowBatteryGuard(snapshot: snapshot, now: now)
         await evaluateLowBatteryAlert(snapshot: snapshot)
         await evaluateChargeTargetAlert(snapshot: snapshot)
         await evaluateHighPowerAlert(snapshot: snapshot, now: now)
@@ -103,17 +109,40 @@ final class BatteryAlertCoordinator {
         await delivery.deliver(BatteryAlert(identifier: "batteryflow.thermal", title: thermalLevel.title, body: body))
     }
 
-    private func evaluateLowBatteryGuard(snapshot: PowerSnapshot) async {
+    private func evaluateLowBatteryGuard(snapshot: PowerSnapshot, now: Date) async {
         guard preferences.lowBatteryGuardEnabled else {
             lowBatteryGuardTriggered = false
+            pendingLowBatteryRestore = false
             return
         }
+        let threshold = preferences.lowBatteryGuardPercent
         if snapshot.externalConnected == true {
             lowBatteryGuardTriggered = false
+            guard pendingLowBatteryRestore, let percent = snapshot.chargePercent, percent > threshold else { return }
+            pendingLowBatteryRestore = false
+            let restored = await restoreLowBatteryGuard(now)
+            guard restored.tookAction else { return }
+            let title: String
+            let body: String
+            if restored.restoredSession && restored.restoredSystemSleep {
+                title = "Keep Awake Restored at \(percent)%"
+                body = "Resumed Keep Awake and closed-lid sleep override after charging above \(threshold)%."
+            } else if restored.restoredSystemSleep {
+                title = "Closed-Lid Keep Awake Restored at \(percent)%"
+                body = "Re-applied Keep Awake with Lid Closed after charging above \(threshold)%."
+            } else if restored.systemSleepRestoreFailed {
+                title = "Keep Awake Partially Restored at \(percent)%"
+                body = restored.restoredSession
+                    ? "Resumed Keep Awake, but Keep Awake with Lid Closed could not be restored without passwordless permission."
+                    : "Battery charged above \(threshold)%, but Keep Awake with Lid Closed could not be restored without passwordless permission."
+            } else {
+                title = "Keep Awake Restored at \(percent)%"
+                body = "Resumed Keep Awake after charging above \(threshold)%."
+            }
+            await delivery.deliver(BatteryAlert(identifier: "batteryflow.guard.lowbattery", title: title, body: body))
             return
         }
         guard snapshot.externalConnected == false, let percent = snapshot.chargePercent else { return }
-        let threshold = preferences.lowBatteryGuardPercent
         if percent >= threshold + Self.hysteresisMargin {
             lowBatteryGuardTriggered = false
             return
@@ -121,23 +150,24 @@ final class BatteryAlertCoordinator {
         guard percent <= threshold, !lowBatteryGuardTriggered else { return }
         lowBatteryGuardTriggered = true
         let action = await enforceLowBatteryGuard()
+        if action.canAutoRestore { pendingLowBatteryRestore = true }
         guard action.tookAction else { return }
         let title: String
         let body: String
         if action.reenabledSystemSleep && action.stoppedSession {
-            title = "Keep Awake Stopped at \(percent)%"
-            body = "Stopped Keep Awake and re-enabled system sleep to protect battery life."
+            title = "Keep Awake Paused at \(percent)%"
+            body = "Paused Keep Awake and re-enabled system sleep. Will resume on power above \(threshold)%."
         } else if action.reenabledSystemSleep {
             title = "System Sleep Re-enabled at \(percent)%"
-            body = "Re-enabled lid sleep automatically because battery charge dropped to \(percent)%."
+            body = "Re-enabled lid sleep at \(percent)%. Closed-lid Keep Awake will resume on power above \(threshold)%."
         } else if action.systemSleepRemainsDisabled {
             title = "Low Battery (\(percent)%) — Lid Sleep Still Disabled"
             body = action.stoppedSession
-                ? "Stopped Keep Awake, but Keep Awake with Lid Closed is still enabled. Turn it off or enable Passwordless Lid Control."
+                ? "Paused Keep Awake (will resume on power above \(threshold)%), but Keep Awake with Lid Closed requires passwordless permission or manual turn-off."
                 : "Keep Awake with Lid Closed is still enabled. Turn it off before putting your Mac away."
         } else {
-            title = "Keep Awake Stopped at \(percent)%"
-            body = "Stopped Keep Awake automatically to conserve battery."
+            title = "Keep Awake Paused at \(percent)%"
+            body = "Paused Keep Awake to conserve battery. Will resume on power above \(threshold)%."
         }
         await delivery.deliver(BatteryAlert(identifier: "batteryflow.guard.lowbattery", title: title, body: body))
     }

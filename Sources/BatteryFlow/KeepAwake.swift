@@ -82,6 +82,15 @@ final class AwakeSession {
         scheduleExpiration(for: newDuration)
     }
 
+    func start(until deadline: Date, duration originalDuration: AwakeDuration = .indefinite) throws {
+        let remaining = deadline.timeIntervalSince(clock.now)
+        guard remaining > 0 else { return }
+        if !isActive || runningMode != mode {
+            try launch(mode)
+        }
+        scheduleExpiration(seconds: remaining, duration: originalDuration, endsAt: deadline)
+    }
+
     func select(_ newMode: AwakeMode) throws {
         guard newMode != mode || (isActive && runningMode != newMode) else { return }
         if isActive { try launch(newMode) }
@@ -129,14 +138,21 @@ final class AwakeSession {
     }
 
     private func scheduleExpiration(for newDuration: AwakeDuration) {
-        timerTask?.cancel()
-        timerTask = nil
-        duration = newDuration
         guard let seconds = newDuration.seconds else {
+            timerTask?.cancel()
+            timerTask = nil
+            duration = newDuration
             endsAt = nil
             return
         }
-        endsAt = clock.now.addingTimeInterval(seconds)
+        scheduleExpiration(seconds: seconds, duration: newDuration, endsAt: clock.now.addingTimeInterval(seconds))
+    }
+
+    private func scheduleExpiration(seconds: TimeInterval, duration newDuration: AwakeDuration, endsAt deadline: Date) {
+        timerTask?.cancel()
+        timerTask = nil
+        duration = newDuration
+        endsAt = deadline
         let clock = self.clock
         timerTask = Task { [weak self] in
             do { try await clock.sleep(seconds: seconds) } catch { return }
@@ -187,11 +203,16 @@ struct SystemSleep: Sendable {
         guard await self.disabled() == disabled else { throw ChangeError.notVerified }
     }
 
+    /// Attempts to change system sleep using only passwordless sudo without prompting.
+    func setDisabledNoninteractively(_ disabled: Bool) async -> Bool {
+        let arguments = ["-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", disabled ? "1" : "0"]
+        guard (try? await run("/usr/bin/sudo", arguments, 5)) != nil else { return false }
+        return await self.disabled() == disabled
+    }
+
     /// Attempts to re-enable system sleep using only passwordless sudo without prompting.
     func allowSleepNoninteractively() async -> Bool {
-        let arguments = ["-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", "0"]
-        guard (try? await run("/usr/bin/sudo", arguments, 5)) != nil else { return false }
-        return await disabled() == false
+        await setDisabledNoninteractively(false)
     }
 }
 

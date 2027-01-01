@@ -6,6 +6,22 @@ struct LowBatteryGuardAction: Equatable, Sendable {
     var reenabledSystemSleep: Bool
     var systemSleepRemainsDisabled: Bool
     var tookAction: Bool { stoppedSession || reenabledSystemSleep || systemSleepRemainsDisabled }
+    var canAutoRestore: Bool { stoppedSession || reenabledSystemSleep }
+}
+
+struct LowBatteryRestoreAction: Equatable, Sendable {
+    var restoredSession: Bool
+    var restoredSystemSleep: Bool
+    var systemSleepRestoreFailed: Bool
+    var tookAction: Bool { restoredSession || restoredSystemSleep || systemSleepRestoreFailed }
+}
+
+private struct SuspendedAwakeState: Equatable {
+    var restoreSession: Bool
+    var sessionDuration: AwakeDuration
+    var sessionEndsAt: Date?
+    var restoreLidSleepDisabled: Bool
+    var isEmpty: Bool { !restoreSession && !restoreLidSleepDisabled }
 }
 
 @MainActor
@@ -24,6 +40,7 @@ final class AwakeMenu: NSObject, ObservableObject {
     private let systemSleep: SystemSleep
     private var sleepObserver: SystemSleepObserver?
     private var subscriptions = Set<AnyCancellable>()
+    private var suspendedState: SuspendedAwakeState?
     private var showingMenu = false
     private var changingSleep = false
 
@@ -62,6 +79,13 @@ final class AwakeMenu: NSObject, ObservableObject {
         preferences.$dimOnlyWhenSleepDisabled.dropFirst().sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.lidBrightness?.recheck(immediate: true) }
         }.store(in: &subscriptions)
+        preferences.$lowBatteryGuardEnabled.dropFirst().sink { [weak self] enabled in
+            guard !enabled else { return }
+            Task { @MainActor [weak self] in
+                self?.suspendedState = nil
+                self?.updateIcon()
+            }
+        }.store(in: &subscriptions)
         sleepObserver = SystemSleepObserver { [weak self] in
             Task { @MainActor [weak self] in await self?.refreshLidSleepStatus() }
         }
@@ -73,6 +97,7 @@ final class AwakeMenu: NSObject, ObservableObject {
     }
 
     func stop() {
+        suspendedState = nil
         sleepObserver?.stop()
         sleepObserver = nil
         lidBrightness?.stop()
@@ -97,6 +122,8 @@ final class AwakeMenu: NSObject, ObservableObject {
 
     func enforceLowBatteryGuard() async -> LowBatteryGuardAction {
         let wasActive = session.isActive
+        let savedDuration = session.duration
+        let savedEndsAt = session.endsAt
         if wasActive {
             session.stop()
             syncSessionState()
@@ -114,12 +141,65 @@ final class AwakeMenu: NSObject, ObservableObject {
                 remainsDisabled = true
             }
         }
+        if wasActive || reenabled {
+            suspendedState = SuspendedAwakeState(
+                restoreSession: wasActive,
+                sessionDuration: savedDuration,
+                sessionEndsAt: savedEndsAt,
+                restoreLidSleepDisabled: reenabled
+            )
+        }
         updateIcon()
         return LowBatteryGuardAction(
             stoppedSession: wasActive,
             reenabledSystemSleep: reenabled,
             systemSleepRemainsDisabled: remainsDisabled
         )
+    }
+
+    func restoreAfterLowBatteryGuard(now: Date = Date()) async -> LowBatteryRestoreAction {
+        guard let state = suspendedState else {
+            return LowBatteryRestoreAction(restoredSession: false, restoredSystemSleep: false, systemSleepRestoreFailed: false)
+        }
+        suspendedState = nil
+        var restoredSession = false
+        if state.restoreSession && !session.isActive {
+            if let endsAt = state.sessionEndsAt {
+                if endsAt > now {
+                    restoredSession = (try? session.start(until: endsAt, duration: state.sessionDuration)) != nil
+                }
+            } else {
+                restoredSession = (try? session.start(duration: .indefinite)) != nil
+            }
+            if restoredSession { syncSessionState() }
+        }
+        var restoredSystemSleep = false
+        var systemSleepRestoreFailed = false
+        if state.restoreLidSleepDisabled {
+            if await systemSleep.setDisabledNoninteractively(true) {
+                lidSleepDisabled = true
+                restoredSystemSleep = true
+                lidBrightness?.recheck(immediate: true)
+            } else {
+                systemSleepRestoreFailed = true
+            }
+        }
+        updateIcon()
+        return LowBatteryRestoreAction(
+            restoredSession: restoredSession,
+            restoredSystemSleep: restoredSystemSleep,
+            systemSleepRestoreFailed: systemSleepRestoreFailed
+        )
+    }
+
+    private func clearSuspendedSession() {
+        suspendedState?.restoreSession = false
+        if suspendedState?.isEmpty == true { suspendedState = nil }
+    }
+
+    private func clearSuspendedLidSleep() {
+        suspendedState?.restoreLidSleepDisabled = false
+        if suspendedState?.isEmpty == true { suspendedState = nil }
     }
 
     private func syncSessionState() {
@@ -133,8 +213,9 @@ final class AwakeMenu: NSObject, ObservableObject {
         let active = session.isActive
         let timerNote = session.remainingMinutes().map { ", \(ReadingFormat.duration(minutes: $0)) left" } ?? ""
         let lidNote = lidSleepDisabled ? ", lid sleep disabled system-wide" : ""
+        let pausedNote = suspendedState != nil ? ", paused for low battery" : ""
         let thermalNote = thermalLevel.isElevated ? ", \(thermalLevel.title.lowercased())" : ""
-        let label = "Battery Flow Keep Awake, \(active ? "on" : "off")\(timerNote)\(lidNote)\(thermalNote)"
+        let label = "Battery Flow Keep Awake, \(active ? "on" : "off")\(timerNote)\(lidNote)\(pausedNote)\(thermalNote)"
         let help = lidSleepDisabled
             ? "System sleep is disabled even with the lid closed. Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
             : "Click to turn Keep Awake \(active ? "off" : "on"). Right-click for options."
@@ -180,6 +261,7 @@ final class AwakeMenu: NSObject, ObservableObject {
     }
 
     @objc private func toggleSession() {
+        clearSuspendedSession()
         do { try session.toggle() }
         catch { showError("Could not start Keep Awake. \(error.localizedDescription)") }
         syncSessionState()
@@ -187,6 +269,7 @@ final class AwakeMenu: NSObject, ObservableObject {
 
     @objc private func selectDuration(_ sender: NSMenuItem) {
         guard let duration = sender.representedObject as? AwakeDuration else { return }
+        clearSuspendedSession()
         do { try session.start(duration: duration) }
         catch { showError("Could not start Keep Awake. \(error.localizedDescription)") }
         syncSessionState()
@@ -240,6 +323,14 @@ final class AwakeMenu: NSObject, ObservableObject {
             let note = lidSleepDisabled ? "Consider allowing sleep or opening the lid" : "macOS is throttling due to heat"
             if #available(macOS 14.4, *) { thermal.subtitle = note }
             else { thermal.toolTip = note }
+            menu.addItem(.separator())
+        }
+
+        if suspendedState != nil {
+            let paused = add("Paused for Low Battery", symbol: "battery.25percent")
+            let note = "Will resume on power above \(preferences.lowBatteryGuardPercent)%"
+            if #available(macOS 14.4, *) { paused.subtitle = note }
+            else { paused.toolTip = note }
             menu.addItem(.separator())
         }
 
@@ -329,6 +420,7 @@ final class AwakeMenu: NSObject, ObservableObject {
 
     @objc private func changeSleep(_ sender: NSMenuItem) {
         guard !changingSleep, let disabled = sender.representedObject as? Bool else { return }
+        clearSuspendedLidSleep()
         changingSleep = true
         Task {
             defer { changingSleep = false }

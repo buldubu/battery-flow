@@ -111,6 +111,20 @@ struct KeepAwakeTests {
         clock.advance(3600)
         for _ in 0..<100 where !expired { await Task.yield() }
         #expect(expired && !unexpected && !session.isActive && session.endsAt == nil)
+
+        // Restoring a timed session before its deadline resumes for the remaining duration;
+        // an already-expired deadline must not restart caffeinate.
+        try session.start(until: clock.now.addingTimeInterval(-60), duration: .minutes(30))
+        #expect(!session.isActive)
+
+        let resumeDeadline = clock.now.addingTimeInterval(900)
+        try session.start(until: resumeDeadline, duration: .minutes(30))
+        for _ in 0..<50 where clock.intervals != [900] { await Task.yield() }
+        #expect(session.isActive && session.endsAt == resumeDeadline && session.remainingMinutes(at: clock.now) == 15)
+        expired = false
+        clock.advance(900)
+        for _ in 0..<100 where !expired { await Task.yield() }
+        #expect(expired && !session.isActive)
     }
 }
 
@@ -223,6 +237,17 @@ struct SystemSleepTests {
         #expect(await allowed.allowSleepNoninteractively())
         #expect(await commands.rows == [
             ["/usr/bin/sudo", "-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", "0"],
+            ["/usr/bin/pmset", "-g"]
+        ])
+
+        let enableCommands = CommandRecorder()
+        let enabled = SystemSleep { path, args, _ in
+            await enableCommands.record([path] + args)
+            return path == "/usr/bin/pmset" ? Data("SleepDisabled 1".utf8) : Data()
+        }
+        #expect(await enabled.setDisabledNoninteractively(true))
+        #expect(await enableCommands.rows == [
+            ["/usr/bin/sudo", "-n", "-k", "/usr/bin/pmset", "-a", "disablesleep", "1"],
             ["/usr/bin/pmset", "-g"]
         ])
 
