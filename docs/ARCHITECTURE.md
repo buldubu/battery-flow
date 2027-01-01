@@ -58,7 +58,7 @@ The reader, clock, preferences, health service, and history file access can be i
 
 The cup runs an app-owned `caffeinate` process with a PID lifetime tied to Battery Flow and supports optional timed sessions (`AwakeDuration`). The separate lid control reads `SleepDisabled` from `pmset -g`, refreshes on wake and `com.apple.system.powermanagement.powermanagementconfig` notifications, writes the requested boolean, and verifies it by reading the setting again. It affects the whole system. The menu also reads other processes' active assertions through IOKit.
 
-`BatteryAlertCoordinator` evaluates snapshots and thermal pressure with hysteresis and cooldowns to enforce the low-battery safety guard (stopping `caffeinate` and calling passwordless `pmset -a disablesleep 0` without prompting) and deliver optional native `UNUserNotificationCenter` notifications when running from a bundled `.app`.
+`BatteryAlertCoordinator` evaluates snapshots and thermal pressure with hysteresis and cooldowns to enforce the low-battery safety guard (pausing `caffeinate`, calling passwordless `pmset -a disablesleep 0` without prompting, and automatically restoring paused sessions and closed-lid sleep override once plugged in above the threshold) and deliver optional native `UNUserNotificationCenter` notifications when running from a bundled `.app`.
 
 The lid action tries `/usr/bin/sudo -n -k /usr/bin/pmset -a disablesleep` with the value `1` or `0`. This ignores cached credentials. If the command fails, macOS requests administrator approval for that change alone. Canceling ends the request. The temporary cup action never requires privileges.
 

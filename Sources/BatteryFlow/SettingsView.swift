@@ -176,7 +176,7 @@ private struct KeepAwakeSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section("Low-battery safety guard") {
-                Toggle("Stop Keep Awake on low battery", isOn: Binding(
+                Toggle("Pause Keep Awake on low battery", isOn: Binding(
                     get: { preferences.lowBatteryGuardEnabled },
                     set: { enabled in
                         preferences.lowBatteryGuardEnabled = enabled
@@ -192,7 +192,7 @@ private struct KeepAwakeSettings: View {
                     }
                 }
                 .disabled(!preferences.lowBatteryGuardEnabled)
-                Text("Stops active Keep Awake sessions on battery power and re-enables lid sleep automatically when Passwordless Lid Control is active.")
+                Text("Pauses active Keep Awake sessions on battery power, re-enables lid sleep when Passwordless Lid Control is active, and automatically restores them once plugged in above this threshold.")
                     .font(AppTypography.secondary).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
